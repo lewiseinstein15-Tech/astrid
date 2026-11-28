@@ -35,9 +35,10 @@ object AstridBridge {
         // The event log + chat store live in app-private storage; the paths
         // are handed to Rust, which owns the SQLite connection and the turn
         // loop. Every process start logs a core.boot event.
-        instance = Bridge.withCore(
+        instance = Bridge.withCoreTimeout(
             dbPath = filesDir.resolve("astrid.db").absolutePath,
             dataDir = filesDir.resolve("core").absolutePath,
+            firstTokenTimeoutSecs = 30uL,
         )
     }
 }

@@ -50,6 +50,7 @@ import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
 import uniffi.astrid_ffi.ChatMessageRecord
@@ -142,6 +143,11 @@ fun ChatScreen(
     var rationaleAccepted by remember { mutableStateOf(uiPrefs.getBoolean("turn_rationale_accept", false)) }
     var servicePromoted by remember { mutableStateOf(false) }
     var showTurnRationale by remember { mutableStateOf(false) }
+    // 0.1.6.2 STEP 4: the live turn stream. Deltas land in the core's
+    // in-memory ring; this state mirrors it for ONE growing agent message.
+    val stream = remember { TurnStreamState() }
+    var streamSeq by remember { mutableStateOf(0L) }
+    var turnStartedAtMs by remember { mutableStateOf(0L) }
 
     // Reload whenever a new chat starts or a session is opened.
     LaunchedEffect(chatEpoch) {
@@ -171,6 +177,22 @@ fun ChatScreen(
         messages = loadMessages(bridge)
         sending = false
         pendingSend = null
+    }
+    // 0.1.6.2: poll the live stream while a turn runs — 60 ms cadence on
+    // Dispatchers.IO, never the main thread, never the core mutex (the ring
+    // is lock-free from the poller's perspective). The tail lands after the
+    // turn ends (turn_completed + the final flush).
+    LaunchedEffect(sending) {
+        if (!sending) return@LaunchedEffect
+        stream.reset()
+        streamSeq = 0L
+        turnStartedAtMs = System.currentTimeMillis()
+        while (isActive && sending) {
+            streamSeq = withContext(Dispatchers.IO) { pollTurnStream(bridge, stream, streamSeq) }
+            stream.thoughtSeconds = ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
+            delay(60)
+        }
+        withContext(Dispatchers.IO) { pollTurnStream(bridge, stream, streamSeq) }
     }
     // Receipt stream for the Plan card and agent updates (real audit log).
     LaunchedEffect(bridge) {
@@ -280,17 +302,44 @@ fun ChatScreen(
             }
             if (sending) {
                 item {
-                    Row(
-                        Modifier.testTag("chat/thinking"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Dot(AccentOrange)
-                        KitText("Astrid is thinking…", TextMuted, 13, FontWeight.Medium)
+                    val anyStream = stream.answer.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                        stream.narration.isNotEmpty() || stream.toolCards.isNotEmpty()
+                    if (anyStream) {
+                        // 0.1.6.2: ONE growing agent message — THINKING block
+                        // (live, collapses), narration, TOOL CARDS, answer.
+                        LiveTurnBubble(stream)
+                    } else {
+                        Row(
+                            Modifier.testTag("chat/thinking"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Dot(AccentOrange)
+                            KitText("Astrid is thinking…", TextMuted, 13, FontWeight.Medium)
+                        }
                     }
                 }
             }
             item { Spacer(Modifier.height(4.dp)) }
+        }
+
+        // 0.1.6.2 STEP 3: the status line — current state, rung, seconds,
+        // approval waits. A turn NEVER waits invisibly.
+        val status = statusText(
+            stream,
+            ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
+        )
+        if (sending && status != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("chat/status")
+            ) {
+                Dot(AccentOrange)
+                Spacer(Modifier.width(6.dp))
+                KitText(status, TextMuted, 11, FontWeight.Medium)
+            }
         }
 
         // Phase 4: honest fallback receipt — why a non-first ladder rung
@@ -380,20 +429,41 @@ fun ChatScreen(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        Box(
-                            Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(if (composerText.isNotBlank() && !sending) AccentOrange else Line)
-                                .clickable(enabled = composerText.isNotBlank() && !sending) {
-                                    val text = composerText.trim()
-                                    composerText = ""
-                                    pendingSend = text
-                                }
-                                .testTag("chat/send"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            IconSend(if (composerText.isNotBlank() && !sending) Bg else TextMuted)
+                        if (sending) {
+                            // 0.1.6.2 STEP 3: Stop ALWAYS works — it cancels
+                            // the live turn (the loop checks between deltas).
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentOrange)
+                                    .clickable { runCatching { bridge.stopTurn() } }
+                                    .testTag("chat/stop"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Bg)
+                                )
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(if (composerText.isNotBlank()) AccentOrange else Line)
+                                    .clickable(enabled = composerText.isNotBlank()) {
+                                        val text = composerText.trim()
+                                        composerText = ""
+                                        pendingSend = text
+                                    }
+                                    .testTag("chat/send"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                IconSend(if (composerText.isNotBlank()) Bg else TextMuted)
+                            }
                         }
                     }
                 }

@@ -572,6 +572,9 @@ struct ProviderCfg {
     base_url: String,
     api_key: String,
     model: String,
+    /// 0.1.6.2: "native" | "text" tool protocol (None = native).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<String>,
 }
 
 fn provider_record(cfg: &ProviderCfg) -> ProviderRecord {
@@ -624,6 +627,18 @@ impl Bridge {
     /// shell commands ask first (popup or notification), read-only runs free.
     #[uniffi::constructor]
     pub fn with_core(db_path: String, data_dir: String) -> Result<Self, BridgeError> {
+        Self::with_core_timeout(db_path, data_dir, 30)
+    }
+
+    /// 0.1.6.2: the same, with an explicit FIRST-TOKEN timeout so the
+    /// hermetic UI tests exercise the rung slide in seconds, not 30 s.
+    /// Production uses [`Bridge::with_core`] (30 s).
+    #[uniffi::constructor]
+    pub fn with_core_timeout(
+        db_path: String,
+        data_dir: String,
+        first_token_timeout_secs: u64,
+    ) -> Result<Self, BridgeError> {
         let store = Store::open(&db_path).map_err(|e| BridgeError::Store { msg: e.to_string() })?;
         store
             .append("core.boot", &format!("Astrid core {} booted", env!("ASTRID_VERSION")))
@@ -637,7 +652,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
         };
-        bridge.attach_core(PathBuf::from(data_dir))?;
+        bridge.attach_core_with_timeout(PathBuf::from(data_dir), first_token_timeout_secs)?;
         Ok(bridge)
     }
 
@@ -1221,7 +1236,13 @@ impl Bridge {
             return Err(BridgeError::Io { msg: "provider name must not be empty".into() });
         }
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
-        let cfg = ProviderCfg { name: name.trim().to_string(), base_url: base_url.trim().to_string(), api_key, model: model.trim().to_string() };
+        let cfg = ProviderCfg {
+            name: name.trim().to_string(),
+            base_url: base_url.trim().to_string(),
+            api_key,
+            model: model.trim().to_string(),
+            protocol: None,
+        };
         let json = serde_json::to_string(&cfg)
             .map_err(|e| BridgeError::Store { msg: e.to_string() })?;
         map_store(s.kv_set(PROVIDER_KV, &json))?;
@@ -1230,6 +1251,40 @@ impl Bridge {
         self.append_event(
             "provider.configured".into(),
             format!("{} → {} ({})", cfg.name, cfg.base_url, cfg.model),
+        )?;
+        Ok(provider_record(&cfg))
+    }
+
+    /// 0.1.6.2: like [`Bridge::set_provider`] with an explicit TOOL
+    /// PROTOCOL ("native" | "text"). The hermetic UI tests use "text" to
+    /// prove the weak-model path; Settings can expose it later.
+    pub fn set_provider_protocol(
+        &self,
+        name: String,
+        base_url: String,
+        api_key: String,
+        model: String,
+        protocol: String,
+    ) -> Result<ProviderRecord, BridgeError> {
+        if name.trim().is_empty() {
+            return Err(BridgeError::Io { msg: "provider name must not be empty".into() });
+        }
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        let cfg = ProviderCfg {
+            name: name.trim().to_string(),
+            base_url: base_url.trim().to_string(),
+            api_key,
+            model: model.trim().to_string(),
+            protocol: Some(protocol),
+        };
+        let json = serde_json::to_string(&cfg)
+            .map_err(|e| BridgeError::Store { msg: e.to_string() })?;
+        map_store(s.kv_set(PROVIDER_KV, &json))?;
+        let data_dir = self.core_call(|core| core.data_dir.clone())?;
+        self.attach_core(data_dir)?;
+        self.append_event(
+            "provider.configured".into(),
+            format!("{} → {} ({} , {} protocol)", cfg.name, cfg.base_url, cfg.model, cfg.protocol.clone().unwrap_or_default()),
         )?;
         Ok(provider_record(&cfg))
     }
@@ -1625,6 +1680,10 @@ impl Bridge {
 
     /// (Re)build the embedded core from the persisted provider config.
     fn attach_core(&self, data_dir: PathBuf) -> Result<(), BridgeError> {
+        self.attach_core_with_timeout(data_dir, 30)
+    }
+
+    fn attach_core_with_timeout(&self, data_dir: PathBuf, first_token_timeout_secs: u64) -> Result<(), BridgeError> {
         map_io(std::fs::create_dir_all(&data_dir))?;
 
         let mut cfg = AstridConfig::default();
@@ -1647,7 +1706,7 @@ impl Bridge {
                     cfg.providers = ProvidersConfig {
                         ladder: Vec::new(), // the effective order is set below
                         local_only: false,
-                        first_token_timeout_secs: 30,
+                        first_token_timeout_secs: first_token_timeout_secs.max(1),
                         providers: [(
                             pcfg.name.clone(),
                             ProviderConfig {

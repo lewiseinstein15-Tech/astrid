@@ -755,6 +755,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_provider(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_set_provider_protocol(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_task_enabled(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_shell_command(
@@ -772,6 +774,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_new(
     ): Int
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_with_core(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_constructor_bridge_with_core_timeout(
     ): Int
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_with_store(
     ): Int
@@ -802,6 +806,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_constructor_bridge_new(uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_astrid_ffi_fn_constructor_bridge_with_core(`dbPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_astrid_ffi_fn_constructor_bridge_with_core_timeout(`dbPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`firstTokenTimeoutSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_astrid_ffi_fn_constructor_bridge_with_store(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -884,6 +890,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_set_ladder(`ptr`: Long,`order`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_set_provider(`ptr`: Long,`name`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,`apiKey`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_set_provider_protocol(`ptr`: Long,`name`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,`apiKey`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`protocol`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_set_task_enabled(`ptr`: Long,`id`: Long,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1138,6 +1146,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_provider() and 0xFFFF) != 49089) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_provider_protocol() and 0xFFFF) != 20075) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_task_enabled() and 0xFFFF) != 48117) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1163,6 +1174,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_constructor_bridge_with_core() and 0xFFFF) != 42395) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_constructor_bridge_with_core_timeout() and 0xFFFF) != 21513) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_constructor_bridge_with_store() and 0xFFFF) != 6532) {
@@ -1743,6 +1757,13 @@ public interface BridgeInterface {
      * NAME (keyRef discipline), never the key.
      */
     fun `setProvider`(`name`: kotlin.String, `baseUrl`: kotlin.String, `apiKey`: kotlin.String, `model`: kotlin.String): ProviderRecord
+    
+    /**
+     * 0.1.6.2: like [`Bridge::set_provider`] with an explicit TOOL
+     * PROTOCOL ("native" | "text"). The hermetic UI tests use "text" to
+     * prove the weak-model path; Settings can expose it later.
+     */
+    fun `setProviderProtocol`(`name`: kotlin.String, `baseUrl`: kotlin.String, `apiKey`: kotlin.String, `model`: kotlin.String, `protocol`: kotlin.String): ProviderRecord
     
     fun `setTaskEnabled`(`id`: kotlin.Long, `enabled`: kotlin.Boolean)
     
@@ -2559,6 +2580,30 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * 0.1.6.2: like [`Bridge::set_provider`] with an explicit TOOL
+     * PROTOCOL ("native" | "text"). The hermetic UI tests use "text" to
+     * prove the weak-model path; Settings can expose it later.
+     */
+    @Throws(BridgeException::class)override fun `setProviderProtocol`(`name`: kotlin.String, `baseUrl`: kotlin.String, `apiKey`: kotlin.String, `model`: kotlin.String, `protocol`: kotlin.String): ProviderRecord {
+            return FfiConverterTypeProviderRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_set_provider_protocol(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`baseUrl`),
+        FfiConverterString.lower(`apiKey`),
+        FfiConverterString.lower(`model`),
+        FfiConverterString.lower(`protocol`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(BridgeException::class)override fun `setTaskEnabled`(`id`: kotlin.Long, `enabled`: kotlin.Boolean)
         = 
     callWithHandle {
@@ -2689,6 +2734,26 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         
         FfiConverterString.lower(`dbPath`),
         FfiConverterString.lower(`dataDir`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * 0.1.6.2: the same, with an explicit FIRST-TOKEN timeout so the
+     * hermetic UI tests exercise the rung slide in seconds, not 30 s.
+     * Production uses [`Bridge::with_core`] (30 s).
+     */
+    @Throws(BridgeException::class) fun `withCoreTimeout`(`dbPath`: kotlin.String, `dataDir`: kotlin.String, `firstTokenTimeoutSecs`: kotlin.ULong): Bridge {
+            return FfiConverterTypeBridge.lift(
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_constructor_bridge_with_core_timeout(
+    
+        
+        FfiConverterString.lower(`dbPath`),
+        FfiConverterString.lower(`dataDir`),
+        FfiConverterULong.lower(`firstTokenTimeoutSecs`),_status)
 }
     )
     }
