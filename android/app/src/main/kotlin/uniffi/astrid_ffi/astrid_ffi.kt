@@ -723,6 +723,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_plugins(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_poll_stream(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_provider(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_recent_events(
@@ -758,6 +760,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_shell_command(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_skills(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_stop_turn(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_tasks(
     ): Int
@@ -849,6 +853,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_plugins(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_poll_stream(`ptr`: Long,`since`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_provider(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_recent_events(`ptr`: Long,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -885,6 +891,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_skills(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_stop_turn(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_tasks(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_uploads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1082,6 +1090,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_plugins() and 0xFFFF) != 36501) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_poll_stream() and 0xFFFF) != 4553) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_provider() and 0xFFFF) != 30357) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1134,6 +1145,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_skills() and 0xFFFF) != 24796) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_stop_turn() and 0xFFFF) != 62429) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_tasks() and 0xFFFF) != 38795) {
@@ -1647,6 +1661,13 @@ public interface BridgeInterface {
      */
     fun `plugins`(): List<PluginRecord>
     
+    /**
+     * 0.1.6.2: drain the live turn stream after `since`. Never blocks on
+     * the core mutex, so the UI streams DURING a turn. Returns
+     * `{"next": n, "truncated": b, "events": [...]}`.
+     */
+    fun `pollStream`(`since`: kotlin.ULong): kotlin.String
+    
     fun `provider`(): ProviderRecord
     
     fun `recentEvents`(`limit`: kotlin.UInt): List<EventRecord>
@@ -1736,6 +1757,12 @@ public interface BridgeInterface {
     fun `shellCommand`(`command`: kotlin.String): ShellCommandRecord
     
     fun `skills`(): List<SkillRecord>
+    
+    /**
+     * 0.1.6.2: end the current turn. The turn loop checks this between
+     * deltas and steps; a waiting approval also ends. Safe to call any time.
+     */
+    fun `stopTurn`()
     
     fun `tasks`(): List<TaskRecord>
     
@@ -2241,6 +2268,25 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * 0.1.6.2: drain the live turn stream after `since`. Never blocks on
+     * the core mutex, so the UI streams DURING a turn. Returns
+     * `{"next": n, "truncated": b, "events": [...]}`.
+     */override fun `pollStream`(`since`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_poll_stream(
+        it,
+        
+        FfiConverterULong.lower(`since`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(BridgeException::class)override fun `provider`(): ProviderRecord {
             return FfiConverterTypeProviderRecord.lift(
     callWithHandle {
@@ -2562,6 +2608,22 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     }
     )
     }
+    
+
+    
+    /**
+     * 0.1.6.2: end the current turn. The turn loop checks this between
+     * deltas and steps; a waiting approval also ends. Safe to call any time.
+     */override fun `stopTurn`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_stop_turn(
+        it,
+        _status)
+}
+    }
+    
     
 
     

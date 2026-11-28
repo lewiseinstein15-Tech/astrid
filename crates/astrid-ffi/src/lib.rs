@@ -149,10 +149,202 @@ pub struct NetSelfTestReport {
 }
 
 /// The embedded core: a tokio runtime plus the real session turn loop.
+
+/// 0.1.6.2: the live turn stream. Deltas land here (in memory — NEVER in
+/// SQLite) and the UI polls them off the main thread without touching the
+/// core mutex. Consecutive deltas of one kind coalesce for up to 100 ms so
+/// the UI gets batched, bigger updates instead of token-sized ones.
+#[derive(Default)]
+pub struct StreamRing {
+    inner: std::sync::Mutex<StreamRingState>,
+}
+
+#[derive(Default)]
+struct StreamRingState {
+    /// 1-BASED: `since = 0` means "seen nothing" and must drain everything,
+    /// so seq 0 is never used.
+    next_seq: u64,
+    items: std::collections::VecDeque<(u64, String)>,
+    /// Set when drop-oldest discarded items a poller has not seen yet.
+    truncated_before: Option<u64>,
+}
+
+const STREAM_RING_CAP: usize = 800;
+
+impl StreamRing {
+    fn push(&self, ev_json: String) -> u64 {
+        let mut st = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = st.next_seq.max(1);
+        st.next_seq = seq + 1;
+        st.items.push_back((seq, ev_json));
+        while st.items.len() > STREAM_RING_CAP {
+            let (dropped, _) = st.items.pop_front().expect("non-empty");
+            if st.truncated_before.map(|t| dropped > t).unwrap_or(true) {
+                st.truncated_before = Some(dropped + 1);
+            }
+        }
+        seq
+    }
+
+    fn coalesce_push(&self, kind: &str, turn_id: &str, text: &str) -> u64 {
+        let ev = serde_json::json!({
+            "type": kind,
+            "turn_id": turn_id,
+            "text": text,
+        })
+        .to_string();
+        self.push(ev)
+    }
+
+    /// Drain everything after `since`. Returns the JSON envelope
+    /// `{"next": seq, "truncated": bool, "events": ["{...}", ...]}` — each
+    /// element is itself a serialized event object.
+    pub fn poll_json(&self, since: u64) -> String {
+        let st = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let from = since.max(
+            st.truncated_before
+                .unwrap_or(0)
+                .saturating_sub(1),
+        );
+        let events: Vec<String> = st
+            .items
+            .iter()
+            .filter(|(seq, _)| *seq > from)
+            .map(|(_, ev)| ev.clone())
+            .collect();
+        let next = st
+            .items
+            .back()
+            .map(|(seq, _)| *seq)
+            .unwrap_or(since);
+        let truncated = st
+            .truncated_before
+            .map(|t| t > since)
+            .unwrap_or(false);
+        serde_json::json!({ "next": next, "truncated": truncated, "events": events }).to_string()
+    }
+}
+
+/// The per-pump delta coalescer: one accumulator across kinds, flushed on
+/// kind/turn change, on any non-delta event, or at the 100 ms deadline.
+struct DeltaCoalescer {
+    kind: Option<&'static str>,
+    turn_id: String,
+    text: String,
+}
+
+impl DeltaCoalescer {
+    fn new() -> Self {
+        Self { kind: None, turn_id: String::new(), text: String::new() }
+    }
+}
+
+/// Spawned in `attach_core`: consumes a PRIVATE broadcast cursor of core
+/// events into the ring. Deltas coalesce for ≤100 ms; every other event
+/// passes through immediately. Runs while the runtime is driven (i.e. for
+/// the whole turn) — the same contract as the audit pump.
+fn spawn_stream_pump(
+    mut rx: tokio::sync::broadcast::Receiver<Event>,
+    ring: std::sync::Arc<StreamRing>,
+) {
+    tokio::spawn(async move {
+        use tokio::time::{sleep_until, Instant as TInstant};
+        let mut acc = DeltaCoalescer::new();
+        let mut deadline: Option<TInstant> = None;
+        const COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+        loop {
+            // Flush helper: push the accumulated delta, if any.
+            if let Some(dl) = deadline {
+                if TInstant::now() >= dl {
+                    if !acc.text.is_empty() {
+                        ring.coalesce_push(acc.kind.expect("kind set with text"), &acc.turn_id, &acc.text);
+                        acc.text.clear();
+                    }
+                    deadline = None;
+                }
+            }
+            let sleep_fut = async {
+                match deadline {
+                    Some(dl) => sleep_until(dl).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(ev) => {
+                            let delta: Option<(&'static str, &str, String)> = match &ev {
+                                Event::MessageDelta { turn_id, text } => {
+                                    Some(("answer.delta", turn_id, text.clone()))
+                                }
+                                Event::ThinkingDelta { turn_id, text } => {
+                                    Some(("reasoning.delta", turn_id, text.clone()))
+                                }
+                                _ => None,
+                            };
+                            match delta {
+                                Some((kind, turn_id, text)) => {
+                                    if acc.kind != Some(kind) || acc.turn_id != turn_id {
+                                        if !acc.text.is_empty() {
+                                            ring.coalesce_push(acc.kind.expect("kind set"), &acc.turn_id, &acc.text);
+                                            acc.text.clear();
+                                        }
+                                        acc.kind = Some(kind);
+                                        acc.turn_id = turn_id.to_string();
+                                    }
+                                    acc.text.push_str(&text);
+                                    if acc.text.len() > 4096 {
+                                        ring.coalesce_push(acc.kind.expect("kind set"), &acc.turn_id, &acc.text);
+                                        acc.text.clear();
+                                        deadline = None;
+                                    } else if deadline.is_none() {
+                                        deadline = Some(TInstant::now() + COALESCE_WINDOW);
+                                    }
+                                }
+                                None => {
+                                    if !acc.text.is_empty() {
+                                        ring.coalesce_push(acc.kind.expect("kind set"), &acc.turn_id, &acc.text);
+                                        acc.text.clear();
+                                    }
+                                    deadline = None;
+                                    let json = serde_json::to_string(&ev)
+                                        .unwrap_or_else(|_| "{\"type\":\"serialize_error\"}".to_string());
+                                    ring.push(json);
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            // The ring is big; a lagged cursor still gets a
+                            // visible marker instead of a silent gap.
+                            ring.push("{\"type\":\"stream.lagged\"}".to_string());
+                        }
+                    }
+                }
+                _ = sleep_fut => {
+                    if !acc.text.is_empty() {
+                        ring.coalesce_push(acc.kind.expect("kind set"), &acc.turn_id, &acc.text);
+                        acc.text.clear();
+                    }
+                    deadline = None;
+                }
+            }
+        }
+    });
+}
+
 struct Core {
     rt: tokio::runtime::Runtime,
     session: Arc<Session>,
     data_dir: PathBuf,
+    /// 0.1.6.2: the live stream ring the UI polls (same Arc as the Bridge's).
+    stream_ring: std::sync::Arc<StreamRing>,
     /// Broadcast receiver for core events. Drained synchronously into the
     /// audit log: events travel session → mpsc → the eventlog pump task →
     /// broadcast, and that pump only runs while the runtime is driven, so
@@ -176,6 +368,13 @@ pub struct Bridge {
     approvals: Mutex<Option<Arc<astrid_tui::ApprovalBridge>>>,
     /// The pending direct-shell approval: (approval_id, command, why).
     pending_shell: Mutex<Option<(String, String, String)>>,
+    /// 0.1.6.2: the live stream ring (set at construction, filled by the
+    /// pump spawned in attach_core). pollStream reads it WITHOUT the core
+    /// mutex, so the UI streams while the turn holds that mutex.
+    stream_ring: std::sync::Arc<StreamRing>,
+    /// 0.1.6.2: the turn's cancel flag, cloned out at attach. stopTurn
+    /// reaches it WITHOUT the core mutex (which the turn holds throughout).
+    turn_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 /// The waiting turn-loop approval, for the live popup (phase 5.1).
@@ -395,6 +594,8 @@ impl Bridge {
             core: Mutex::new(None),
             approvals: Mutex::new(None),
             pending_shell: Mutex::new(None),
+            stream_ring: std::sync::Arc::new(StreamRing::default()),
+            turn_cancel: Mutex::new(None),
         }
     }
 
@@ -412,6 +613,8 @@ impl Bridge {
             core: Mutex::new(None),
             approvals: Mutex::new(None),
             pending_shell: Mutex::new(None),
+            stream_ring: std::sync::Arc::new(StreamRing::default()),
+            turn_cancel: Mutex::new(None),
         })
     }
 
@@ -431,9 +634,31 @@ impl Bridge {
             core: Mutex::new(None),
             approvals: Mutex::new(None),
             pending_shell: Mutex::new(None),
+            stream_ring: std::sync::Arc::new(StreamRing::default()),
+            turn_cancel: Mutex::new(None),
         };
         bridge.attach_core(PathBuf::from(data_dir))?;
         Ok(bridge)
+    }
+
+    /// 0.1.6.2: drain the live turn stream after `since`. Never blocks on
+    /// the core mutex, so the UI streams DURING a turn. Returns
+    /// `{"next": n, "truncated": b, "events": [...]}`.
+    pub fn poll_stream(&self, since: u64) -> String {
+        self.stream_ring.poll_json(since)
+    }
+
+    /// 0.1.6.2: end the current turn. The turn loop checks this between
+    /// deltas and steps; a waiting approval also ends. Safe to call any time.
+    pub fn stop_turn(&self) {
+        if let Some(flag) = self
+            .turn_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     pub fn app_info(&self) -> AppInfo {
@@ -1471,12 +1696,28 @@ impl Bridge {
         ))
         .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
 
+        // 0.1.6.2: the stream pump gets its OWN broadcast cursor (receivers
+        // clone independently); it fills the ring the UI polls. Started here
+        // so it lives exactly as long as the runtime.
+        let stream_ring = self.stream_ring.clone();
+        let pump_rx = rt.block_on(async { session.subscribe_stream() });
+        rt.block_on(async move {
+            spawn_stream_pump(pump_rx, stream_ring);
+        });
+
         // The approval bridge, reachable WITHOUT the core mutex (see the
         // field comment): the popup derives the request mid-turn from here.
         *self
             .approvals
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(session.approval_bridge.clone());
+
+        // The Stop button's handle: same no-core-mutex discipline as the
+        // approval bridge (the turn loop checks it between deltas).
+        *self
+            .turn_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&session.cancel));
 
         // The event receiver lives on the Core and is drained synchronously
         // (drain_audit): after every turn and before every audit read.
@@ -1489,12 +1730,67 @@ impl Bridge {
             data_dir,
             events,
             sandbox,
+            stream_ring: self.stream_ring.clone(),
         });
         Ok(())
     }
 }
 
 uniffi::setup_scaffolding!("astrid_ffi");
+
+#[cfg(test)]
+mod stream_ring_tests {
+    use super::*;
+
+    #[test]
+    fn poll_json_drains_since_and_reports_next() {
+        let ring = StreamRing::default();
+        let a = ring.push("{\"type\":\"narration\",\"text\":\"one\"}".into());
+        let _b = ring.push("{\"type\":\"narration\",\"text\":\"two\"}".into());
+        let out = ring.poll_json(0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["next"], serde_json::json!(2), "next = last seq; poll(next) drains nothing new");
+        let events = v["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2, "since=0 means seen-nothing: both events");
+        assert!(events[0].as_str().unwrap().contains("one"));
+        // Since = 2 (everything seen): nothing new.
+        let out = ring.poll_json(2);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["events"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn coalesce_push_accumulates_text_into_one_event() {
+        let ring = StreamRing::default();
+        ring.coalesce_push("answer.delta", "t1", "Hel");
+        ring.coalesce_push("answer.delta", "t1", "lo w");
+        ring.coalesce_push("answer.delta", "t1", "orld");
+        let out = ring.poll_json(0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let events = v["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3, "each flush is one ring event; the pump accumulates BEFORE flushing");
+        let texts: Vec<String> = events
+            .iter()
+            .map(|e| {
+                let v: serde_json::Value = serde_json::from_str(e.as_str().unwrap()).unwrap();
+                v["text"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(texts, ["Hel", "lo w", "orld"]);
+    }
+
+    #[test]
+    fn drop_oldest_marks_truncation_for_late_pollers() {
+        let ring = StreamRing::default();
+        for i in 0..(STREAM_RING_CAP + 50) {
+            ring.push(format!("{{\"i\":{i}}}"));
+        }
+        let out = ring.poll_json(0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["truncated"], serde_json::json!(true));
+        assert!(v["events"].as_array().unwrap().len() <= STREAM_RING_CAP);
+    }
+}
 
 #[cfg(test)]
 mod tests {

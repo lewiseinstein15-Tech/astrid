@@ -8,6 +8,9 @@ use tokio::sync::{broadcast, mpsc};
 
 pub struct EventPump {
     pub tx: mpsc::Sender<Event>,
+    /// 0.1.6.2: surfaces (the Android stream pump) subscribe AFTER start to
+    /// get their own broadcast cursor without touching the audit receiver.
+    pub btx: broadcast::Sender<Event>,
 }
 
 impl EventPump {
@@ -18,7 +21,9 @@ impl EventPump {
         let (tx, mut rx) = mpsc::channel::<Event>(512);
         let (btx, brx) = broadcast::channel::<Event>(1024);
         let _ = btx.send(session_started.clone());
+        let btx_for_pump = btx.clone();
         tokio::spawn(async move {
+            let btx = btx_for_pump;
             let mut file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -30,7 +35,7 @@ impl EventPump {
                 let _ = append_event(&mut file, &ev);
             }
         });
-        (Self { tx }, brx)
+        (Self { tx, btx }, brx)
     }
 }
 

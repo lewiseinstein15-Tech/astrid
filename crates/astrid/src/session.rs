@@ -60,6 +60,10 @@ pub struct Session {
     /// Live approval bridge (TUI mode answers y/n; headless modes ignore it).
     pub approval_bridge: Arc<astrid_tui::ApprovalBridge>,
     events: mpsc::Sender<Event>,
+    /// 0.1.6.2: the pump's broadcast sender — surfaces subscribe for their
+    /// own live cursor (tokio 1.54 Receivers are not Clone; subscribe() is
+    /// the only cursor source).
+    stream_btx: broadcast::Sender<Event>,
     approval_flow: Arc<dyn ApprovalSink>,
     delegate: RwLock<Option<Arc<dyn DelegateSink>>>,
     pub cancel: Arc<AtomicBool>,
@@ -182,6 +186,7 @@ impl Session {
             plugin_problems,
             approval_bridge: bridge.clone(),
             events: pump.tx.clone(),
+            stream_btx: pump.btx.clone(),
             approval_flow: match headless {
                 Some(HeadlessApproval::Deny) => Arc::new(DenyApproval) as Arc<dyn ApprovalSink>,
                 Some(HeadlessApproval::Approve) => {
@@ -206,6 +211,12 @@ impl Session {
 
     pub async fn emit(&self, ev: Event) {
         let _ = self.events.send(ev).await;
+    }
+
+    /// 0.1.6.2: a fresh broadcast cursor for a live-stream surface (the
+    /// Android stream pump). Events replay from subscribe time only.
+    pub fn subscribe_stream(&self) -> broadcast::Receiver<Event> {
+        self.stream_btx.subscribe()
     }
 
     /// End the session: emits `session.ended`; the pump stops once all senders
