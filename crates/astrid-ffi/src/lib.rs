@@ -1422,6 +1422,7 @@ impl Bridge {
                     cfg.providers = ProvidersConfig {
                         ladder: Vec::new(), // the effective order is set below
                         local_only: false,
+                        first_token_timeout_secs: 30,
                         providers: [(
                             pcfg.name.clone(),
                             ProviderConfig {
@@ -1429,6 +1430,7 @@ impl Bridge {
                                 model: (!pcfg.model.is_empty()).then_some(pcfg.model.clone()),
                                 key_ref: (!pcfg.api_key.is_empty())
                                     .then(|| "ASTRID_PROVIDER_KEY".to_string()),
+                                protocol: None,
                             },
                         )]
                         .into_iter()

@@ -48,7 +48,7 @@ a command, reply in plain text with NO JSON block. Never write more than
 one JSON block.";
 
 /// The tool name the text protocol exposes.
-pub const TEXT_PROTOCOL_TOOL: &str = "shell";
+pub const TEXT_PROTOCOL_TOOL: &str = "shell_run";
 
 /// Extract the LAST text-protocol tool call from an assistant reply.
 /// Accepts a fenced ```json block or a bare final object; only objects with
@@ -117,6 +117,8 @@ mod tests {
 
     #[test]
     fn parses_the_last_fenced_block() {
+        // The model's own tool name passes through verbatim; the session's
+        // alias table maps "shell" -> "shell_run" (models invent names).
         let reply = "I will list the files.\n```json\n{\"tool\": \"shell\", \"command\": \"ls -la\"}\n```\n";
         let (tool, args) = parse_text_tool_call(reply).expect("parses");
         assert_eq!(tool, "shell");
@@ -128,7 +130,7 @@ mod tests {
     fn parses_a_bare_trailing_object() {
         let reply = "listing now {\"command\": \"ls\"}";
         let (tool, args) = parse_text_tool_call(reply).expect("parses");
-        assert_eq!(tool, "shell");
+        assert_eq!(tool, "shell_run");
         assert!(args.contains("ls"));
     }
 
@@ -136,7 +138,7 @@ mod tests {
     fn tool_defaults_to_shell_and_other_blocks_are_ignored() {
         let reply = "```json\n{\"answer\": 42}\n```\nthen ```json\n{\"command\":\"echo hi\"}\n```";
         let (tool, _) = parse_text_tool_call(reply).expect("last block wins");
-        assert_eq!(tool, "shell");
+        assert_eq!(tool, "shell_run");
         assert!(parse_text_tool_call("just prose, no block").is_none());
         assert!(parse_text_tool_call("```json\n{\"answer\": 42}\n```").is_none());
     }

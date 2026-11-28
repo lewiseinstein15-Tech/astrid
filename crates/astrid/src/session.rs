@@ -9,7 +9,8 @@ use astrid_core::{
 use astrid_mcp::McpClient;
 use astrid_memory::MemoryKernel;
 use astrid_providers::{
-    ChatMessage, ChatRequest, LadderStream, ProviderLadder, Role, StreamItem, ToolSpec,
+    parse_text_tool_call, ChatMessage, ChatRequest, LadderStream, ProviderLadder, Role,
+    RungProtocol, StreamItem, ToolCall, ToolSpec,
 };
 use astrid_tools::{ApprovalSink, DelegateSink, PluginTool, Tool, ToolCtx, ToolOutput, ToolRegistry};
 use astrid_tui::ApprovalBridge;
@@ -475,6 +476,7 @@ impl Session {
                 provider_id,
                 ladder_slid: slid,
                 attempts,
+                protocol,
                 ..
             } = match self.ladder.chat_stream(&req).await {
                 Ok(r) => r,
@@ -526,12 +528,29 @@ impl Session {
                         slide_notes.join("; ")
                     ));
                 }
+                // 0.1.6.2: log WHICH tool protocol the serving rung picked
+                // (the user asked for exactly this visibility).
+                self.narrate(
+                    turn_id,
+                    NarrationKind::Progress,
+                    format!(
+                        "provider {provider_id} serving ({} tool protocol)",
+                        protocol.as_str()
+                    ),
+                )
+                .await;
             }
 
             // consume the stream: deltas forward live, Final closes the call
             let response = loop {
                 match rx.recv().await {
                     Some(StreamItem::Delta(t)) => {
+                        if self.cancel.load(Ordering::SeqCst) {
+                            self.narrate(turn_id, NarrationKind::Progress, "cancelled by user")
+                                .await;
+                            outcome = TurnOutcome::Cancelled;
+                            break None;
+                        }
                         streamed_deltas = true;
                         self.emit(Event::MessageDelta {
                             turn_id: turn_id.to_string(),
@@ -540,6 +559,12 @@ impl Session {
                         .await;
                     }
                     Some(StreamItem::Thinking(t)) => {
+                        if self.cancel.load(Ordering::SeqCst) {
+                            self.narrate(turn_id, NarrationKind::Progress, "cancelled by user")
+                                .await;
+                            outcome = TurnOutcome::Cancelled;
+                            break None;
+                        }
                         self.emit(Event::ThinkingDelta {
                             turn_id: turn_id.to_string(),
                             text: t,
@@ -567,7 +592,29 @@ impl Session {
                 break;
             };
 
-            if response.tool_calls.is_empty() {
+            // 0.1.6.2: TEXT-protocol rungs never return native tool_calls —
+            // the model writes ONE JSON block instead. Parse it here so the
+            // SAME dispatch/approval path executes it (weak models still run
+            // commands).
+            let mut effective_calls = response.tool_calls.clone();
+            if effective_calls.is_empty() && protocol == RungProtocol::Text {
+                if let Some(text) = response.content.as_deref() {
+                    if let Some((name, args_json)) = parse_text_tool_call(text) {
+                        self.narrate(
+                            turn_id,
+                            NarrationKind::Decision,
+                            format!("text tool protocol: {name}({})", truncate(&args_json, 120)),
+                        )
+                        .await;
+                        effective_calls.push(ToolCall {
+                            id: format!("textproto-{model_calls}"),
+                            name,
+                            arguments_json: args_json,
+                        });
+                    }
+                }
+            }
+            if effective_calls.is_empty() {
                 answer = response.content.clone();
                 if let Some(a) = &answer {
                     // Providers without SSE support (offline included) hand
@@ -601,9 +648,9 @@ impl Session {
                 role: Role::Assistant,
                 content: response.content.clone().unwrap_or_default(),
                 tool_call_id: None,
-                tool_calls: response.tool_calls.clone(),
+                tool_calls: effective_calls.clone(),
             });
-            for call in &response.tool_calls {
+            for call in &effective_calls {
                 let (name, parsed_args) = self.resolve_tool_call(&call.name, &call.arguments_json);
                 let args_value = match parsed_args {
                     Ok(v) => v,
@@ -704,6 +751,7 @@ impl Session {
             ("list_files", "fs_ls"),
             ("search_files", "fs_grep"),
             ("bash", "shell_run"),
+            ("shell", "shell_run"),
             ("term_execute", "shell_run"),
             ("terminal_send", "shell_run"),
             ("memory_store", "mem_remember"),
@@ -970,5 +1018,231 @@ impl DelegateSink for NoDelegate {
         Err(astrid_core::Error::Other(
             "nested delegation is not allowed".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astrid_core::{AstridConfig, Profile};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A two-phase SSE mock: the FIRST request gets `first_reply`, every
+    /// later one (after a tool result came back) gets `later_reply`. Both
+    /// are raw SSE bodies (lines starting with "data: ").
+    async fn spawn_two_phase_sse(first_reply: String, later_reply: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let first = first_reply.clone();
+                let later = later_reply.clone();
+                tokio::spawn(async move {
+                    let mut stream = stream;
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                    loop {
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if remaining.is_zero() { break; }
+                        match tokio::time::timeout(remaining, stream.read(&mut chunk)).await {
+                            Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                            _ => break,
+                        }
+                    }
+                    let seen_tool_result = String::from_utf8_lossy(&buf).contains("textproto-")
+                        || String::from_utf8_lossy(&buf).contains("\"role\":\"tool\"");
+                    let body_events = if seen_tool_result { later } else { first };
+                    let mut out = String::from(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    );
+                    for line in body_events.lines() {
+                        if line.trim().is_empty() { continue; }
+                        let body = format!("data: {}\n\n", line);
+                        out.push_str(&format!("{:x}\r\n{}\r\n", body.len(), body));
+                    }
+                    out.push_str("0\r\n\r\n");
+                    let _ = stream.write_all(out.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn sse_delta(json: impl Into<String>) -> String {
+        let json = json.into();
+        format!("{{\"choices\":[{{\"index\":0,\"delta\":{json},\"finish_reason\":null}}]}}")
+    }
+
+    fn sse_content(text: &str) -> String {
+        sse_delta(format!("{{\"content\":{}}}", serde_json::json!(text)))
+    }
+
+    fn sse_finish(reason: &str) -> String {
+        format!("{{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}")
+    }
+
+    async fn session_with_rung(base_url: String, protocol: Option<&str>, profile: Profile)
+        -> (Arc<Session>, broadcast::Receiver<Event>, tempfile::TempDir)
+    {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().join("astrid-home");
+        cfg.permissions = profile;
+        cfg.providers.ladder = vec!["fake".into()];
+        let mut pc = astrid_core::ProviderConfig::default();
+        pc.base_url = Some(base_url);
+        pc.model = Some("fake-model".into());
+        pc.protocol = protocol.map(str::to_string);
+        cfg.providers.providers.insert("fake".into(), pc);
+        cfg.providers.first_token_timeout_secs = 5;
+        let (session, rx) = Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+            .await
+            .expect("session");
+        (session, rx, dir)
+    }
+
+
+    /// SSE mock that paces EACH event `pace` apart: for the cancel test the
+    /// stream must still be delivering when Stop is pressed.
+    async fn spawn_sse_slow(events: Vec<String>) -> String {
+        spawn_sse_slow_paced(events, Duration::from_millis(40)).await
+    }
+
+    async fn spawn_sse_slow_paced(events: Vec<String>, pace: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let mut stream = stream;
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+                            Ok(Ok(n)) => n,
+                            _ => 0,
+                        };
+                        if n == 0 { break; }
+                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    ).await;
+                    for ev in events {
+                        let body = format!("data: {ev}\n\n");
+                        let _ = stream.write_all(format!("{:x}\r\n{}\r\n", body.len(), body).as_bytes()).await;
+                        tokio::time::sleep(pace).await;
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn text_protocol_model_still_runs_ls_and_shows_output() {
+        // STEP 2 acceptance: a fake model WITHOUT native tool support that
+        // writes the text-protocol JSON block must have its command RUN and
+        // the output fed back (second phase answers "done listing").
+        let phase1 = format!(
+            "{}\n{}",
+            sse_content("I will list the files.\n```json\n{\"tool\": \"shell_run\", \"command\": \"echo marker-42\"}\n```"),
+            sse_finish("stop")
+        );
+        let phase2 = format!("{}\n{}", sse_content("done: marker-42 seen"), sse_finish("stop"));
+        let base = spawn_two_phase_sse(phase1, phase2).await;
+        let (session, _rx, _dir) = session_with_rung(base, Some("text"), Profile::Auto).await;
+        let report = session.turn("run ls").await.expect("turn");
+        assert_eq!(report.outcome, TurnOutcome::Completed, "outcome={:?} provider={} slid={} calls={}", report.outcome, report.provider, report.ladder_slid, report.model_calls);
+        assert!(report.answer.unwrap_or_default().contains("done"), "the second phase must serve the final answer");
+        assert!(report.model_calls >= 2, "a tool round-trip happened");
+    }
+
+    #[tokio::test]
+    async fn native_tool_calls_run_and_complete() {
+        // STEP 4 acceptance (fake model WITH native tool_calls): the shell
+        // command runs through the SAME dispatch path and the output comes
+        // back as a tool result.
+        let phase1 = format!(
+            "{}\n{}\n{}\n{}",
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"shell_run\",\"arguments\":\"\"}}]}"),
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"echo marker-42\\\"}\"}}]}"),
+            sse_finish("tool_calls"),
+            "data: [DONE]"
+        );
+        let phase2 = format!("{}\n{}", sse_content("done: marker-42 seen"), sse_finish("stop"));
+        let base = spawn_two_phase_sse(phase1, phase2).await;
+        let (session, _rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let report = session.turn("run ls").await.expect("turn");
+        assert_eq!(report.outcome, TurnOutcome::Completed, "outcome={:?} provider={} slid={} calls={}", report.outcome, report.provider, report.ladder_slid, report.model_calls);
+        assert!(report.model_calls >= 2);
+    }
+
+    #[tokio::test]
+    async fn approval_wait_is_visible_as_an_event() {
+        // STEP 3 acceptance: a High-risk shell call raises ApprovalRequested
+        // (the UI shows "Waiting for your approval" from this event).
+        let phase1 = format!(
+            "{}\n{}\n{}\n{}",
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"shell_run\",\"arguments\":\"\"}}]}"),
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"echo approval-777\\\"}\"}}]}"),
+            sse_finish("tool_calls"),
+            "data: [DONE]"
+        );
+        let phase2 = format!("{}\n{}", sse_content("approved and done"), sse_finish("stop"));
+        let base = spawn_two_phase_sse(phase1, phase2).await;
+        let (session, mut rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let events = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Ok(ev) = rx.recv().await {
+                let done = matches!(ev, Event::TurnCompleted { .. });
+                seen.push(ev);
+                if done { break; }
+            }
+            seen
+        });
+        let report = session.turn("run ls").await.expect("turn");
+        assert_eq!(report.outcome, TurnOutcome::Completed);
+        let seen = events.await.expect("event collector");
+        assert!(
+            seen.iter().any(|ev| matches!(ev, Event::ApprovalRequested { .. })),
+            "the approval wait must surface as an event, saw: {} kinds",
+            seen.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_during_a_slow_stream_ends_the_turn() {
+        // STEP 3 acceptance: Stop always works — a stream that keeps
+        // delivering deltas is cut when cancel is set, outcome Cancelled.
+        let mut events: Vec<String> = Vec::new();
+        for i in 0..40 {
+            events.push(sse_content(&format!("chunk {i} ")));
+        }
+        events.push(sse_finish("stop"));
+        // The SSE mock paces chunks 40 ms apart (~1.6 s total).
+        let base = spawn_sse_slow(events).await;
+        let (session, _rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let s = Arc::clone(&session);
+        let turn = tokio::spawn(async move { s.turn("summarize the stream chunk by chunk").await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        session.cancel.store(true, Ordering::SeqCst);
+        let report = turn.await.expect("join").expect("turn");
+        assert_eq!(report.outcome, TurnOutcome::Cancelled, "stop must end the turn, got {:?} answer={:?} slid={} calls={}", report.outcome, report.answer, report.ladder_slid, report.model_calls);
     }
 }
