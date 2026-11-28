@@ -1009,6 +1009,22 @@ impl Bridge {
         Ok(provider_record(&cfg))
     }
 
+    /// Clear the configured provider rung: back to the built-in ladder
+    /// (offline last). Settings uses it for "remove provider"; the hermetic
+    /// test setup uses it so one class's saved provider never leaks into the
+    /// next class's expectations (the chip-label order flake, root-caused).
+    pub fn clear_provider(&self) -> Result<(), BridgeError> {
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        map_store(s.kv_del(PROVIDER_KV))?;
+        let data_dir = self.core_call(|core| core.data_dir.clone())?;
+        self.attach_core(data_dir)?;
+        self.append_event(
+            "provider.cleared".into(),
+            "back to the built-in ladder".into(),
+        )?;
+        Ok(())
+    }
+
     /// The effective ladder in try-order (Settings > Providers renders and
     /// reorders these rows; the offline rung is always shown last).
     pub fn ladder_rungs(&self) -> Result<Vec<LadderRungRecord>, BridgeError> {
@@ -1481,6 +1497,28 @@ uniffi::setup_scaffolding!("astrid_ffi");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_provider_returns_to_the_built_in_ladder() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        b.set_provider(
+            "fake".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            String::new(),
+            "fake-model".to_string(),
+        )
+        .unwrap();
+        assert_eq!(b.provider().unwrap().name, "fake");
+        b.clear_provider().unwrap();
+        assert_eq!(b.provider().unwrap().name, "");
+        // Clearing twice is fine (idempotent).
+        b.clear_provider().unwrap();
+    }
 
     #[test]
     fn ladder_order_handles_the_hermetic_offline_only_order() {
