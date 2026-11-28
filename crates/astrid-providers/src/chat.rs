@@ -129,6 +129,13 @@ pub enum StreamItem {
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync {
     fn id(&self) -> &str;
+
+    /// 0.1.6.2: which tool protocol this rung speaks. Native by default;
+    /// OpenAICompatProvider carries the per-rung pick (built-ins and user
+    /// config), so weak models still run commands via the text protocol.
+    fn protocol(&self) -> crate::protocol::RungProtocol {
+        crate::protocol::RungProtocol::Native
+    }
     fn describe(&self) -> String;
     fn is_local(&self) -> bool;
     async fn chat(&self, req: &ChatRequest) -> astrid_core::Result<ChatResponse>;

@@ -38,6 +38,11 @@ pub struct ProviderConfig {
     pub model: Option<String>,
     /// Environment-variable NAME holding the key. Never the key itself.
     pub key_ref: Option<String>,
+    /// 0.1.6.2: tool protocol for this rung — "native" (default) or "text"
+    /// for weak models that cannot emit OpenAI tool_calls. Empty/absent =
+    /// native.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 impl Default for ProviderConfig {
@@ -46,6 +51,7 @@ impl Default for ProviderConfig {
             base_url: None,
             model: None,
             key_ref: None,
+            protocol: None,
         }
     }
 }
@@ -64,6 +70,20 @@ pub struct ProvidersConfig {
     pub local_only: bool,
     /// Per-provider settings keyed by provider id.
     pub providers: BTreeMap<String, ProviderConfig>,
+    /// 0.1.6.2: a rung that has not produced its FIRST stream item within
+    /// this many seconds is narrated as failed and the ladder slides. The
+    /// 0.1.6.x phone stuck on `thinking` for up to REQUEST_TIMEOUT (300 s)
+    /// per rung; this bounds every wait to something a user can see.
+    #[serde(default = "default_first_token_timeout_secs", skip_serializing_if = "is_default_first_token_timeout_secs")]
+    pub first_token_timeout_secs: u64,
+}
+
+fn default_first_token_timeout_secs() -> u64 {
+    30
+}
+
+fn is_default_first_token_timeout_secs(v: &u64) -> bool {
+    *v == 30
 }
 
 impl Default for ProvidersConfig {
@@ -78,6 +98,7 @@ impl Default for ProvidersConfig {
                 .collect(),
             local_only: false,
             providers: BTreeMap::new(),
+            first_token_timeout_secs: default_first_token_timeout_secs(),
         }
     }
 }

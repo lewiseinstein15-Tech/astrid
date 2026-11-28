@@ -48,6 +48,10 @@ pub struct LadderStream {
     pub ladder_slid: usize,
     pub attempts: Vec<AttemptRecord>,
     pub model_calls: usize,
+    /// 0.1.6.2: the tool protocol the WINNING rung speaks. The session
+    /// parses text-protocol tool blocks only for Text rungs, and narrates
+    /// the pick so the user sees which path served.
+    pub protocol: crate::protocol::RungProtocol,
 }
 
 /// Per-rung rolling health: consecutive failures and the armed cooldown.
@@ -69,6 +73,9 @@ struct Rung {
 pub struct ProviderLadder {
     rungs: Vec<Rung>,
     health: Mutex<HashMap<String, RungHealth>>,
+    /// 0.1.6.2: bound on how long a rung may take to produce its FIRST
+    /// stream item before the ladder narrates a failure and slides.
+    first_token_timeout: Duration,
 }
 
 /// key_ref → env var value. An unset or EMPTY env var yields no key, which is
@@ -151,8 +158,14 @@ impl ProviderLadder {
             let base_url = p.base_url.clone().expect("checked above");
             let model = p.model.clone().expect("checked above");
             let key = resolve_key(&p.key_ref);
-            let provider: Arc<dyn Provider> =
-                Arc::new(OpenAICompatProvider::new(id, &base_url, &model, key));
+            let protocol = p
+                .protocol
+                .as_deref()
+                .map(crate::protocol::RungProtocol::from_config_value)
+                .unwrap_or(crate::protocol::RungProtocol::Native);
+            let provider: Arc<dyn Provider> = Arc::new(
+                OpenAICompatProvider::new(id, &base_url, &model, key).with_protocol(protocol),
+            );
             let skip_reason = if cfg.local_only && !provider.is_local() {
                 Some(format!(
                     "local_only=true excludes non-loopback endpoint {base_url}"
@@ -174,6 +187,7 @@ impl ProviderLadder {
         Self {
             rungs,
             health: Mutex::new(HashMap::new()),
+            first_token_timeout: Duration::from_secs(cfg.first_token_timeout_secs.max(1)),
         }
     }
 
@@ -369,9 +383,18 @@ impl ProviderLadder {
                 }
             }
 
+            // 0.1.6.2: the rung's tool protocol decides the WIRE request.
+            // Text rungs lose the native tools and get the JSON-block
+            // teaching prompt instead; Native rungs pass through untouched.
+            let rung_protocol = provider.protocol();
+            let effective_req = if rung_protocol == crate::protocol::RungProtocol::Text {
+                crate::protocol::text_protocol_request(req)
+            } else {
+                req.clone()
+            };
             let started = Instant::now();
             model_calls += 1;
-            let mut rx = match provider.chat_stream(req).await {
+            let mut rx = match provider.chat_stream(&effective_req).await {
                 Ok(rx) => rx,
                 Err(e) => {
                     self.note_failure(&rung.id, &e.to_string()).await;
@@ -387,9 +410,31 @@ impl ProviderLadder {
                 }
             };
 
-            // The stream must prove itself before the ladder commits.
-            match rx.recv().await {
-                Some(StreamItem::Failed(e)) => {
+            // The stream must prove itself before the ladder commits —
+            // bounded by the FIRST-TOKEN timeout (0.1.6.2): a rung that
+            // connects but never produces its first item must not hold the
+            // turn hostage (the 0.1.6.x phone stuck on `thinking` for up to
+            // the 300 s request timeout per rung).
+            let proven = tokio::time::timeout(self.first_token_timeout, rx.recv()).await;
+            match proven {
+                Err(_elapsed) => {
+                    let e = format!(
+                        "did not answer within {} s (first-token timeout)",
+                        self.first_token_timeout.as_secs()
+                    );
+                    self.note_failure(&rung.id, &e).await;
+                    attempts.push(AttemptRecord {
+                        provider: rung.id.clone(),
+                        skipped_reason: None,
+                        error: Some(e.clone()),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    });
+                    slid += 1;
+                    tracing::warn!(provider = %rung.id, error = %e, "first-token timeout; sliding");
+                    last_error = Some(e);
+                    continue;
+                }
+                Ok(Some(StreamItem::Failed(e))) => {
                     self.note_failure(&rung.id, &e).await;
                     attempts.push(AttemptRecord {
                         provider: rung.id.clone(),
@@ -402,7 +447,7 @@ impl ProviderLadder {
                     last_error = Some(e);
                     continue;
                 }
-                Some(item) => {
+                Ok(Some(item)) => {
                     attempts.push(AttemptRecord {
                         provider: rung.id.clone(),
                         skipped_reason: None,
@@ -428,9 +473,10 @@ impl ProviderLadder {
                         ladder_slid: slid,
                         attempts,
                         model_calls,
+                        protocol: rung_protocol,
                     });
                 }
-                None => {
+                Ok(None) => {
                     let e = "stream closed without items".to_string();
                     self.note_failure(&rung.id, &e).await;
                     attempts.push(AttemptRecord {
@@ -486,6 +532,7 @@ mod tests {
             base_url: Some(base_url.to_string()),
             model: Some("test-model".to_string()),
             key_ref: None,
+            protocol: None,
         }
     }
 
@@ -496,6 +543,7 @@ mod tests {
             ladder: vec![],
             local_only: false,
             providers: std::collections::BTreeMap::new(),
+            first_token_timeout_secs: 30,
         }
     }
 
@@ -575,6 +623,7 @@ mod tests {
                 base_url: None,
                 model: Some("m".into()),
                 key_ref: None,
+                protocol: None,
             },
         );
         let ladder = ProviderLadder::from_config(&cfg);
@@ -724,6 +773,143 @@ mod tests {
             items.push(item);
         }
         items
+    }
+
+    #[tokio::test]
+    async fn first_token_timeout_slides_to_the_next_rung() {
+        // A rung that accepts the connection but never produces an item
+        // must not hold the turn: the timeout narrates a failure and the
+        // ladder slides to offline (the 0.1.6.x phone hung here for 300 s).
+        let base = crate::test_support::spawn_hang_mock().await;
+        let mut cfg = ProvidersConfig {
+            ladder: vec!["hang".into()],
+            local_only: false,
+            providers: std::collections::BTreeMap::new(),
+            first_token_timeout_secs: 1,
+        };
+        cfg.providers.insert(
+            "hang".into(),
+            astrid_core::ProviderConfig {
+                base_url: Some(base),
+                model: Some("m".into()),
+                key_ref: None,
+                protocol: None,
+            },
+        );
+        let ladder = ProviderLadder::from_config(&cfg);
+        let started = std::time::Instant::now();
+        let out = ladder.chat_stream(&req()).await.unwrap();
+        assert_eq!(out.provider_id, "offline", "timeout must slide");
+        assert_eq!(out.ladder_slid, 1);
+        let err = out.attempts[0].error.clone().unwrap_or_default();
+        assert!(err.contains("first-token timeout"), "got: {err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the wait must be bounded, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn text_protocol_rung_gets_the_teaching_prompt_and_no_native_tools() {
+        let base = crate::test_support::spawn_echo_body_mock().await;
+        let mut cfg = ProvidersConfig {
+            ladder: vec!["weak".into()],
+            local_only: false,
+            providers: std::collections::BTreeMap::new(),
+            first_token_timeout_secs: 30,
+        };
+        cfg.providers.insert(
+            "weak".into(),
+            astrid_core::ProviderConfig {
+                base_url: Some(base),
+                model: Some("m".into()),
+                key_ref: None,
+                protocol: Some("text".into()),
+            },
+        );
+        let ladder = ProviderLadder::from_config(&cfg);
+        let mut out = ladder
+            .chat_stream(&ChatRequest {
+                system: "base system".into(),
+                messages: vec![ChatMessage {
+                    role: crate::chat::Role::User,
+                    content: "run ls".into(),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
+                }],
+                tools: vec![crate::chat::ToolSpec {
+                    name: "shell".into(),
+                    description: "run".into(),
+                    parameters_json_schema: serde_json::json!({}),
+                }],
+                temperature: 0.2,
+                max_tokens: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.protocol, crate::protocol::RungProtocol::Text);
+        let mut items = Vec::new();
+        while let Some(x) = out.rx.recv().await {
+            items.push(x);
+        }
+        let content = match items.last() {
+            Some(crate::chat::StreamItem::Final(r)) => r.content.clone().unwrap_or_default(),
+            other => panic!("expected final, got {other:?}"),
+        };
+        assert!(content.contains("## Tool use"), "prompt must teach the protocol");
+        assert!(!content.contains("\"tools\":"), "native tools must be stripped");
+    }
+
+    #[tokio::test]
+    async fn native_rung_keeps_tools_and_protocol_field() {
+        let base = crate::test_support::spawn_echo_body_mock().await;
+        let mut cfg = ProvidersConfig {
+            ladder: vec!["nat".into()],
+            local_only: false,
+            providers: std::collections::BTreeMap::new(),
+            first_token_timeout_secs: 30,
+        };
+        cfg.providers.insert(
+            "nat".into(),
+            astrid_core::ProviderConfig {
+                base_url: Some(base),
+                model: Some("m".into()),
+                key_ref: None,
+                protocol: None,
+            },
+        );
+        let ladder = ProviderLadder::from_config(&cfg);
+        let mut out = ladder
+            .chat_stream(&ChatRequest {
+                system: "base system".into(),
+                messages: vec![ChatMessage {
+                    role: crate::chat::Role::User,
+                    content: "run ls".into(),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
+                }],
+                tools: vec![crate::chat::ToolSpec {
+                    name: "shell".into(),
+                    description: "run".into(),
+                    parameters_json_schema: serde_json::json!({}),
+                }],
+                temperature: 0.2,
+                max_tokens: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.protocol, crate::protocol::RungProtocol::Native);
+        let mut items = Vec::new();
+        while let Some(x) = out.rx.recv().await {
+            items.push(x);
+        }
+        let content = match items.last() {
+            Some(crate::chat::StreamItem::Final(r)) => r.content.clone().unwrap_or_default(),
+            other => panic!("expected final, got {other:?}"),
+        };
+        assert!(content.contains("\"tools\""), "native rung keeps its tools, echoed: {content}");
+        assert!(!content.contains("## Tool use"));
     }
 
     #[tokio::test]

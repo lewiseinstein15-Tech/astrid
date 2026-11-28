@@ -18,6 +18,8 @@ const REQUEST_TIMEOUT_SECS: u64 = 300;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 
 pub struct OpenAICompatProvider {
+    /// Which tool protocol this rung speaks (0.1.6.2: per-rung pick).
+    pub protocol: crate::protocol::RungProtocol,
     id: String,
     base_url: String,
     /// Path appended to base_url for the chat endpoint. Standard gateways use
@@ -53,8 +55,16 @@ impl OpenAICompatProvider {
             chat_path: chat_path.to_string(),
             model: model.to_string(),
             api_key: api_key.filter(|k| !k.is_empty()),
+            protocol: crate::protocol::RungProtocol::Native,
             client,
         }
+    }
+
+    /// Override the tool protocol (built-ins: kilo=native, pollinations=text;
+    /// user providers: config `protocol = "text"|"native"`).
+    pub fn with_protocol(mut self, protocol: crate::protocol::RungProtocol) -> Self {
+        self.protocol = protocol;
+        self
     }
 
     /// `true` when the endpoint host is loopback — the hermetic switch keys on
@@ -265,6 +275,10 @@ struct WireResponseFunction {
 impl Provider for OpenAICompatProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn protocol(&self) -> crate::protocol::RungProtocol {
+        self.protocol
     }
 
     fn describe(&self) -> String {

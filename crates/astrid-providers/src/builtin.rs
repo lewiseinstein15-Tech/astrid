@@ -22,6 +22,9 @@ pub struct BuiltinRung {
     pub chat_path: &'static str,
     pub model: &'static str,
     pub desc: &'static str,
+    /// Tool protocol this rung speaks (0.1.6.2: proven per rung — see
+    /// docs/tool-calls-evidence.md).
+    pub protocol: crate::protocol::RungProtocol,
 }
 
 pub const KILO: BuiltinRung = BuiltinRung {
@@ -30,6 +33,7 @@ pub const KILO: BuiltinRung = BuiltinRung {
     chat_path: "/chat/completions",
     model: "kilo-auto/free",
     desc: "Kilo free gateway — automatic free-model routing (keyless)",
+    protocol: crate::protocol::RungProtocol::Native,
 };
 
 pub const POLLINATIONS: BuiltinRung = BuiltinRung {
@@ -38,6 +42,9 @@ pub const POLLINATIONS: BuiltinRung = BuiltinRung {
     chat_path: "/openai",
     model: "openai",
     desc: "Pollinations anonymous tier — gpt-oss-20b (keyless)",
+    // Native tool support is UNPROVEN (quota-blocked during the STEP 1
+    // probe); the text protocol keeps commands working regardless.
+    protocol: crate::protocol::RungProtocol::Text,
 };
 
 /// Built-in ids in default order. The user's own rungs follow; offline is
@@ -60,6 +67,7 @@ pub fn builtin_rung(id: &str) -> Option<&'static BuiltinRung> {
 pub fn builtin_provider(id: &str) -> Option<OpenAICompatProvider> {
     builtin_rung(id).map(|r| {
         OpenAICompatProvider::with_chat_path(r.id, r.base_url, r.model, None, r.chat_path)
+            .with_protocol(r.protocol)
     })
 }
 
