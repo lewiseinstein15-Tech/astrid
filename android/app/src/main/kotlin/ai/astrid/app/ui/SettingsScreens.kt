@@ -350,5 +350,31 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
                 TextMuted, 12, FontWeight.Medium
             )
         }
+        SectionLabel("LAST PROBLEM", AccentSlate)
+        val context = LocalContext.current
+        val problem = remember {
+            runCatching { ai.astrid.app.Diagnostics.lastProblem(context) }
+                .getOrDefault("diagnostics unavailable")
+        }
+        var copied by remember { mutableStateOf(false) }
+        Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            KitText(
+                problem,
+                TextPrimary, 12, FontWeight.Medium,
+                modifier = Modifier.testTag("about/last-problem"),
+            )
+            OutlineButton("Copy report", AccentSlate, tag = "about/copy-report") {
+                ai.astrid.app.Diagnostics.copyReport(context)
+                copied = true
+            }
+            if (copied) {
+                KitText("Report copied — paste it back in the chat.", AccentGreen, 12, FontWeight.Medium)
+            }
+            KitText(
+                "Crashes, UI freezes (>3 s), and why the last process died are recorded " +
+                    "in app-private storage the moment they happen.",
+                TextMuted, 12, FontWeight.Medium
+            )
+        }
     }
 }

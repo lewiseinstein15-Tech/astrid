@@ -13,17 +13,29 @@ import uniffi.astrid_ffi.Bridge
  * app-private storage behind it.
  */
 object AstridBridge {
-    lateinit var bridge: Bridge
-        private set
+    @Volatile
+    private var instance: Bridge? = null
 
-    fun isReady() = ::bridge.isInitialized
+    /** The process-wide bridge; null before the first [init]. */
+    val bridge: Bridge
+        get() = requireNotNull(instance) { "AstridBridge.init has not run yet" }
+
+    fun isReady() = instance != null
+
+    /** Test hook: forget the process-wide bridge so the next [init]
+     *  rebuilds against the current files (the cold-start matrix needs
+     *  this: each variant must go through a REAL attach, not a cached
+     *  Bridge from a previous test). */
+    fun resetForTests() {
+        instance = null
+    }
 
     fun init(filesDir: java.io.File) {
-        if (::bridge.isInitialized) return
+        if (instance != null) return
         // The event log + chat store live in app-private storage; the paths
         // are handed to Rust, which owns the SQLite connection and the turn
         // loop. Every process start logs a core.boot event.
-        bridge = Bridge.withCore(
+        instance = Bridge.withCore(
             dbPath = filesDir.resolve("astrid.db").absolutePath,
             dataDir = filesDir.resolve("core").absolutePath,
         )
@@ -34,6 +46,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 0.1.6.1: record our own failures — the 0.1.6.0 rejection came back
+        // with "hangs / ANR / crash" and no logcat to look at. Install the
+        // handlers BEFORE the bridge so even an init failure is captured.
+        Diagnostics.install(this)
+        Diagnostics.startWatchdog(this)
         AstridBridge.init(filesDir)
         setContent {
             AstridApp(bridge = AstridBridge.bridge)

@@ -185,6 +185,7 @@ dependencies = [
  "astrid-memory",
  "astrid-providers",
  "astrid-tools",
+ "astrid-tui",
  "astrid-workforce",
  "reqwest",
  "rusqlite",
