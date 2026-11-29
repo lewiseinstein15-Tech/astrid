@@ -381,6 +381,14 @@ pub struct Bridge {
     /// Build 1: this run's id, stamped into every persisted radar-Q envelope
     /// (radar §Q run_id). New id per process start — replay can group by run.
     current_run: String,
+    /// The FIRST-TOKEN timeout this bridge was built with. Every core rebuild
+    /// (set_provider / set_ladder / set_provider_protocol /
+    /// set_permissions_profile) re-attaches through attach_core, which used
+    /// to hardcode 30 s and silently discard the with_core_timeout value —
+    /// the hermetic tests configured rungs AFTER with_core_timeout(1 s) and
+    /// got 30 s slides back. Production keeps 30 s (with_core), tests keep
+    /// the value they constructed the bridge with.
+    first_token_timeout_secs: u64,
 }
 
 /// The waiting turn-loop approval, for the live popup (phase 5.1).
@@ -606,6 +614,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run: new_id("run"),
+            first_token_timeout_secs: 30,
         }
     }
 
@@ -632,6 +641,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run,
+            first_token_timeout_secs: 30,
         })
     }
 
@@ -670,6 +680,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run,
+            first_token_timeout_secs: first_token_timeout_secs.max(1),
         };
         bridge.attach_core_with_timeout(PathBuf::from(data_dir), first_token_timeout_secs)?;
         Ok(bridge)
@@ -1734,9 +1745,11 @@ impl Bridge {
         Ok(row.id)
     }
 
-    /// (Re)build the embedded core from the persisted provider config.
+    /// (Re)build the embedded core from the persisted provider config. The
+    /// rebuild keeps the bridge's OWN first-token timeout (see the
+    /// `first_token_timeout_secs` field) instead of silently resetting it.
     fn attach_core(&self, data_dir: PathBuf) -> Result<(), BridgeError> {
-        self.attach_core_with_timeout(data_dir, 30)
+        self.attach_core_with_timeout(data_dir, self.first_token_timeout_secs.max(1))
     }
 
     fn attach_core_with_timeout(&self, data_dir: PathBuf, first_token_timeout_secs: u64) -> Result<(), BridgeError> {
@@ -2348,5 +2361,86 @@ mod tests {
         }
         let absent = caps.iter().find(|c| c.id == "cross-device").expect("cross-device row");
         assert_eq!(absent.status, "absent", "the gap must be reported, not hidden");
+    }
+
+    /// Root cause of the 7 Kotlin failures (pre-existing at 8f7b931, NOT a
+    /// Build 1 regression): every core rebuild went through attach_core(30 s),
+    /// discarding the with_core_timeout value — so the hermetic suite's
+    /// 1-second slide narrated "30 s" and every turn stalled 30 s. The
+    /// rebuild must preserve the bridge's own timeout. Regression: hang rung
+    /// + set_ladder/set_provider AFTER with_core_timeout(1) must slide in 1 s.
+    #[test]
+    fn rebuild_preserves_the_first_token_timeout() {
+        let hang = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let hang_port = hang.local_addr().unwrap().port();
+        // Hold every connection open without ever streaming an item: the
+        // rung hangs. Same contract as astrid-providers' spawn_hang_mock:
+        // drain the request headers, ANSWER WITH SSE HEADERS (the setup
+        // phase — connect/send/pre-flight — sits OUTSIDE the first-token
+        // timeout; without headers the client's own 300 s timeout fires
+        // first), then never produce a data item.
+        std::thread::spawn(move || {
+            for stream in hang.incoming() {
+                let mut s = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let mut buf = [0u8; 4096];
+                let mut seen = Vec::new();
+                loop {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(n) if n > 0 => {
+                            seen.extend_from_slice(&buf[..n]);
+                            if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                );
+                let _ = std::io::Write::flush(&mut s);
+                // Hold the connection open far beyond any test timeout.
+                loop {
+                    std::thread::park();
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let b = Bridge::with_core_timeout(db, data, 1).expect("bridge");
+        // THE REBUILD: both setters used to reset the timeout to 30 s.
+        b.set_ladder(vec!["hang".into()]).expect("ladder");
+        b.set_provider(
+            "hang".into(),
+            format!("http://127.0.0.1:{hang_port}/v1"),
+            String::new(),
+            "m1".into(),
+        )
+        .expect("provider");
+        let started = Instant::now();
+        let reply = b.send_message("answer me".into()).expect("turn");
+        let elapsed = started.elapsed();
+        assert!(
+            reply.provider == "offline",
+            "the slide target is the implicit offline rung, got {}",
+            reply.provider
+        );
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "the rebuild reset the timeout to 30 s — the turn took {elapsed:?}"
+        );
+        // The narration states the honest number: 1 s, not the old hardcoded 30.
+        let stream = b.poll_stream(0);
+        assert!(
+            stream.contains("did not answer within 1 s (first-token timeout)"),
+            "narration must say 1 s, ring: {}",
+            &stream[..stream.len().min(1400)]
+        );
     }
 }
