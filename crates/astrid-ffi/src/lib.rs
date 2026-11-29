@@ -108,6 +108,26 @@ pub struct ProviderRecord {
     pub has_key: bool,
 }
 
+/// Build 2: provider-reported token accounting for a turn (radar §26), when
+/// the serving rung reports usage. Null = the rung does not report it.
+#[derive(Debug, Clone, Record)]
+pub struct UsageRecord {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
+/// Build 2: one rung's rolling health (decisions A.20 gap) — consecutive
+/// failures, remaining cooldown and the last error. The Settings screen
+/// renders it so a cooling rung says WHY it would be skipped.
+#[derive(Debug, Clone, Record)]
+pub struct RungHealthRecord {
+    pub id: String,
+    pub consecutive_failures: u32,
+    pub cooldown_secs: u64,
+    pub last_error: Option<String>,
+}
+
 /// The assistant answer of one turn, with the honest provider label.
 #[derive(Debug, Clone, Record)]
 pub struct TurnReply {
@@ -118,6 +138,10 @@ pub struct TurnReply {
     /// skips, verbatim); null when the first rung served. Rendered as-is:
     /// the fallback is shown, never hidden.
     pub fallback_reason: Option<String>,
+    /// Build 2: usage telemetry from the winning rung, when it reports any.
+    pub usage: Option<UsageRecord>,
+    /// Build 2: time to the first token of the winning model call (ms).
+    pub ttft_ms: Option<u64>,
 }
 
 /// One rung of the effective ladder, in try-order. The offline rung is
@@ -844,7 +868,7 @@ impl Bridge {
         let user = map_store(s.insert_message(session_id, "user", &text, ""))?;
         map_store(s.link_message_files(user.id, &upload_ids))?;
 
-        let (answer, provider, turn_id, fallback_reason) = self.core_call(|core| {
+        let (answer, provider, turn_id, fallback_reason, usage, ttft_ms) = self.core_call(|core| {
             let report: TurnReport = core
                 .rt
                 .block_on(core.session.turn(&text))
@@ -854,6 +878,8 @@ impl Bridge {
                 report.provider,
                 report.turn_id,
                 report.fallback_reason,
+                report.usage,
+                report.ttft_ms,
             ))
         })??;
         // The turn is over: drain its receipt stream now, so the caller
@@ -865,6 +891,12 @@ impl Bridge {
             provider,
             turn_id,
             fallback_reason,
+            usage: usage.map(|u| UsageRecord {
+                prompt_tokens: u.prompt_tokens,
+                completion_tokens: u.completion_tokens,
+                total_tokens: u.total_tokens,
+            }),
+            ttft_ms,
         })
     }
 
@@ -1363,6 +1395,25 @@ impl Bridge {
             "back to the built-in ladder".into(),
         )?;
         Ok(())
+    }
+
+    /// Build 2: per-rung rolling health for the Settings screen (see
+    /// ProviderLadder::health_snapshot). Goes through the core mutex — the
+    /// live ladder lives on the session.
+    pub fn rung_health(&self) -> Result<Vec<RungHealthRecord>, BridgeError> {
+        let snapshot = self.core_call(|core| {
+            core.rt
+                .block_on(core.session.ladder.health_snapshot())
+        })?;
+        Ok(snapshot
+            .into_iter()
+            .map(|h| RungHealthRecord {
+                id: h.id,
+                consecutive_failures: h.consecutive_failures,
+                cooldown_secs: h.cooldown_secs,
+                last_error: h.last_error,
+            })
+            .collect())
     }
 
     /// The effective ladder in try-order (Settings > Providers renders and

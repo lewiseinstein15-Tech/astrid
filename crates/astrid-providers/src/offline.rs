@@ -407,6 +407,7 @@ impl Provider for OfflineProvider {
             tool_calls: Vec::new(),
             finish_reason: "stop".to_string(),
             provider: "offline".to_string(),
+            usage: None,
         };
         let Some(last_user) = last_user else {
             return Ok(resp);

@@ -36,6 +36,9 @@ pub struct LadderResult {
     pub ladder_slid: usize,
     pub attempts: Vec<AttemptRecord>,
     pub model_calls: usize,
+    /// Build 2: usage telemetry reported by the winning rung (radar §26),
+    /// when it reports any — None keeps the receipt honest.
+    pub usage: Option<crate::chat::Usage>,
 }
 
 /// Streaming variant of [`LadderResult`]: the receiver carries deltas and
@@ -52,6 +55,11 @@ pub struct LadderStream {
     /// parses text-protocol tool blocks only for Text rungs, and narrates
     /// the pick so the user sees which path served.
     pub protocol: crate::protocol::RungProtocol,
+    /// Build 2 (decisions A.20 gap): time-to-first-token of the WINNING
+    /// call, measured by the ladder — rung start through the PROVEN first
+    /// item. The session's fold starts after the proof, so only the ladder
+    /// can measure this honestly.
+    pub ttft_ms: u64,
 }
 
 /// Per-rung rolling health: consecutive failures and the armed cooldown.
@@ -59,6 +67,19 @@ pub struct LadderStream {
 struct RungHealth {
     cooldown_until: Option<Instant>,
     consecutive_failures: u32,
+    /// Build 2: the last error this rung produced — the snapshot surfaces
+    /// it so a cooling rung says WHY it is cooling.
+    last_error: Option<String>,
+}
+
+/// Build 2: one rung's health at read time (see `health_snapshot`).
+#[derive(Debug, Clone)]
+pub struct RungHealthSnapshot {
+    pub id: String,
+    pub consecutive_failures: u32,
+    /// Remaining cooldown in seconds; 0 = not cooling.
+    pub cooldown_secs: u64,
+    pub last_error: Option<String>,
 }
 
 struct Rung {
@@ -191,6 +212,30 @@ impl ProviderLadder {
         }
     }
 
+    /// Build 2 (decisions A.20 gap): snapshot the per-rung rolling health —
+    /// consecutive failures, remaining cooldown and the last error — so the
+    /// Settings screen can show WHY a rung would be skipped. Every rung is
+    /// reported; a healthy rung reads zeros with no error.
+    pub async fn health_snapshot(&self) -> Vec<RungHealthSnapshot> {
+        let health = self.health.lock().await;
+        self.rungs
+            .iter()
+            .map(|rung| {
+                let entry = health.get(&rung.id);
+                RungHealthSnapshot {
+                    id: rung.id.clone(),
+                    consecutive_failures: entry.map(|h| h.consecutive_failures).unwrap_or(0),
+                    cooldown_secs: entry
+                        .and_then(|h| h.cooldown_until)
+                        .and_then(|until| until.checked_duration_since(Instant::now()))
+                        .map(|d| d.as_secs() + 1)
+                        .unwrap_or(0),
+                    last_error: entry.and_then(|h| h.last_error.clone()),
+                }
+            })
+            .collect()
+    }
+
     pub async fn chat(&self, req: &ChatRequest) -> Result<LadderResult> {
         let mut attempts: Vec<AttemptRecord> = Vec::new();
         let mut model_calls: usize = 0;
@@ -264,6 +309,7 @@ impl ProviderLadder {
                     let mut health = self.health.lock().await;
                     *health.entry(rung.id.clone()).or_default() = RungHealth::default();
                     return Ok(LadderResult {
+                        usage: response.usage.clone(),
                         response,
                         provider_id: rung.id.clone(),
                         ladder_slid: slid,
@@ -285,6 +331,8 @@ impl ProviderLadder {
                     let mut health = self.health.lock().await;
                     let entry = health.entry(rung.id.clone()).or_default();
                     entry.consecutive_failures += 1;
+                    // Build 2: remember WHY — the health snapshot surfaces it.
+                    entry.last_error = Some(error.clone());
                     if entry.consecutive_failures >= COOLDOWN_AFTER_FAILURES {
                         let secs = parse_retry_after(&error)
                             .map(|d| d.as_secs())
@@ -448,6 +496,10 @@ impl ProviderLadder {
                     continue;
                 }
                 Ok(Some(item)) => {
+                    // Build 2 (A.20): the honest ttft — rung start through
+                    // the proven first item; the session cannot measure it
+                    // (its fold begins after the proof).
+                    let ttft_ms = started.elapsed().as_millis() as u64;
                     attempts.push(AttemptRecord {
                         provider: rung.id.clone(),
                         skipped_reason: None,
@@ -474,6 +526,7 @@ impl ProviderLadder {
                         attempts,
                         model_calls,
                         protocol: rung_protocol,
+                        ttft_ms,
                     });
                 }
                 Ok(None) => {
@@ -501,6 +554,8 @@ impl ProviderLadder {
         let mut health = self.health.lock().await;
         let entry = health.entry(id.to_string()).or_default();
         entry.consecutive_failures += 1;
+        // Build 2: remember WHY — the health snapshot surfaces it.
+        entry.last_error = Some(error.to_string());
         if entry.consecutive_failures >= COOLDOWN_AFTER_FAILURES {
             let secs = parse_retry_after(error)
                 .map(|d| d.as_secs())
@@ -984,5 +1039,43 @@ mod tests {
             .as_deref()
             .unwrap()
             .starts_with("cooldown until"));
+    }
+
+    #[tokio::test]
+    async fn health_snapshot_reports_failures_cooldown_and_last_error() {
+        // Build 2 (decisions A.20 gap): the snapshot the Settings screen
+        // renders — a rung that failed reports the failure count and the
+        // remembered error; the cooldown arms only after the third failure.
+        let mut cfg = ProvidersConfig {
+            ladder: vec!["dead".into()],
+            local_only: false,
+            providers: std::collections::BTreeMap::new(),
+            first_token_timeout_secs: 1,
+        };
+        cfg.providers.insert(
+            "dead".into(),
+            astrid_core::ProviderConfig {
+                base_url: Some("http://127.0.0.1:1/v1".into()), // nothing listens
+                model: Some("m".into()),
+                key_ref: None,
+                protocol: None,
+            },
+        );
+        let ladder = ProviderLadder::from_config(&cfg);
+        // The implicit offline rung catches every slide, so chat() is Ok —
+        // the FAILING rung's attempt is what the health snapshot records.
+        let res = ladder.chat(&ChatRequest::default()).await.unwrap();
+        assert_eq!(res.provider_id, "offline", "offline catches the slide");
+        let dead = res
+            .attempts
+            .iter()
+            .find(|a| a.provider == "dead")
+            .expect("the dead rung's attempt is recorded");
+        assert!(dead.error.is_some(), "the connect-refused error is recorded");
+        let snap = ladder.health_snapshot().await;
+        let row = snap.iter().find(|r| r.id == "dead").expect("row");
+        assert_eq!(row.consecutive_failures, 1, "the failure is counted");
+        assert!(row.last_error.is_some(), "the error is remembered");
+        assert_eq!(row.cooldown_secs, 0, "cooldown not armed after 1 failure");
     }
 }

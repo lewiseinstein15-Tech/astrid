@@ -100,6 +100,16 @@ impl Default for ChatRequest {
     }
 }
 
+/// Provider-reported token accounting (radar §26 usage telemetry, §29
+/// `usage.updated`): what the rung itself said this call cost. Absent when
+/// the provider does not report it — the receipt stays honest.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
 /// What a provider answered. `provider` is always the serving rung's id —
 /// Astrid never lets a fallback masquerade as the configured model.
 #[derive(Debug, Clone)]
@@ -108,6 +118,8 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: String,
     pub provider: String,
+    /// Build 2: usage telemetry from the rung, when it reports any.
+    pub usage: Option<Usage>,
 }
 
 /// One item on a streaming chat channel. Deltas arrive first; exactly one

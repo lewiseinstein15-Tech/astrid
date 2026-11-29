@@ -8,7 +8,7 @@ pub mod openai;
 pub mod protocol;
 
 pub use builtin::{builtin_provider, builtin_rung, BUILTIN_IDS};
-pub use chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamItem, ToolCall, ToolSpec};
+pub use chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamItem, ToolCall, ToolSpec, Usage};
 pub use ladder::{AttemptRecord, LadderResult, LadderStream, ProviderLadder};
 pub use offline::OfflineProvider;
 pub use openai::OpenAICompatProvider;

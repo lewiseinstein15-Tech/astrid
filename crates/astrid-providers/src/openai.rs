@@ -2,7 +2,7 @@
 //! against any endpoint speaking the `/chat/completions` wire format, e.g.
 //! Ollama (`http://127.0.0.1:11434/v1`), Groq, OpenRouter, vLLM.
 
-use crate::chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamItem, ToolCall, ToolSpec};
+use crate::chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamItem, ToolCall, ToolSpec, Usage};
 use astrid_core::{Error, Result};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -237,6 +237,19 @@ fn build_request_body(req: &ChatRequest, model: &str) -> Value {
 #[derive(serde::Deserialize)]
 struct WireResponse {
     choices: Vec<WireChoice>,
+    /// Build 2: provider token accounting, when the endpoint reports it.
+    #[serde(default)]
+    usage: Option<WireUsage>,
+}
+
+#[derive(serde::Deserialize)]
+struct WireUsage {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+    #[serde(default)]
+    total_tokens: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -394,6 +407,11 @@ impl Provider for OpenAICompatProvider {
                 finish
             },
             provider: self.id.clone(),
+            usage: parsed.usage.as_ref().map(|u| Usage {
+                prompt_tokens: u.prompt_tokens.unwrap_or(0),
+                completion_tokens: u.completion_tokens.unwrap_or(0),
+                total_tokens: u.total_tokens.unwrap_or(0),
+            }),
         })
     }
 
@@ -460,6 +478,9 @@ impl Provider for OpenAICompatProvider {
             let mut calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
             let mut buf = String::new();
             let mut done = false;
+            // Build 2: usage telemetry carried by the stream (the
+            // include_usage chunk at the end of an OpenAI-compatible stream).
+            let mut usage: Option<Usage> = None;
 
             'outer: while let Some(chunk) = stream.next().await {
                 match chunk {
@@ -492,6 +513,25 @@ impl Provider for OpenAICompatProvider {
                                     .await;
                                 return;
                             }
+                            // Usage-only chunks (stream_options.include_usage)
+                            // arrive with an EMPTY choices array; parse the
+                            // usage before the choices check skips the chunk.
+                            if let Some(u) = v.get("usage") {
+                                usage = Some(Usage {
+                                    prompt_tokens: u
+                                        .get("prompt_tokens")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0),
+                                    completion_tokens: u
+                                        .get("completion_tokens")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0),
+                                    total_tokens: u
+                                        .get("total_tokens")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0),
+                                });
+                            }
                             let Some(choice) = v
                                 .get("choices")
                                 .and_then(Value::as_array)
@@ -505,8 +545,14 @@ impl Provider for OpenAICompatProvider {
                             let Some(delta) = choice.get("delta") else {
                                 continue;
                             };
-                            if let Some(reasoning) =
-                                delta.get("reasoning_content").and_then(Value::as_str)
+                            // Build 2 (audit row 16 caveat resolved): providers
+                            // differ between `reasoning_content` (DeepSeek et
+                            // al) and `reasoning`; the doc has promised both
+                            // since 0.1.6.2 — the pump now reads both keys.
+                            if let Some(reasoning) = delta
+                                .get("reasoning_content")
+                                .or_else(|| delta.get("reasoning"))
+                                .and_then(Value::as_str)
                             {
                                 thinking.push_str(reasoning);
                                 let _ = tx.send(StreamItem::Thinking(reasoning.to_string())).await;
@@ -595,6 +641,7 @@ impl Provider for OpenAICompatProvider {
                         finish_reason
                     },
                     provider: id,
+                    usage,
                 }))
                 .await;
         });
@@ -785,5 +832,67 @@ mod tests {
         }
         assert_eq!(items.len(), 1);
         assert!(matches!(&items[0], StreamItem::Failed(e) if e.contains("HTTP 500")));
+    }
+
+    #[tokio::test]
+    async fn usage_chunk_reaches_the_final_response() {
+        // Build 2 (radar §26 usage telemetry): the include_usage chunk has
+        // an EMPTY choices array and used to fall through the early
+        // continue; it must be parsed before the choices check.
+        let events = vec![
+            serde_json::json!({"choices":[{"index":0,"delta":{"content":"hi"}}]}).to_string(),
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":34,"total_tokens":46}}).to_string(),
+            "[DONE]".to_string(),
+        ];
+        let base = crate::test_support::spawn_sse_mock(events).await;
+        let mut out = provider(&base)
+            .chat_stream(&ChatRequest::default())
+            .await
+            .unwrap();
+        let mut usage = None;
+        while let Some(item) = out.recv().await {
+            match item {
+                StreamItem::Final(r) => {
+                    usage = r.usage;
+                    break;
+                }
+                StreamItem::Delta(_) => {}
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        let u = usage.expect("usage must ride the final response");
+        assert_eq!(u.prompt_tokens, 12);
+        assert_eq!(u.completion_tokens, 34);
+        assert_eq!(u.total_tokens, 46);
+    }
+
+    #[tokio::test]
+    async fn thinking_falls_back_to_the_reasoning_key() {
+        // Build 2 (audit row 16 caveat resolved): providers that send
+        // delta.reasoning (not delta.reasoning_content) keep their thinking
+        // stream — the doc promised both keys since 0.1.6.2.
+        let events = vec![
+            serde_json::json!({"choices":[{"index":0,"delta":{"reasoning":"pondering"}}]}).to_string(),
+            serde_json::json!({"choices":[{"index":0,"delta":{"content":"done"}}]}).to_string(),
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}).to_string(),
+            "[DONE]".to_string(),
+        ];
+        let base = crate::test_support::spawn_sse_mock(events).await;
+        let mut out = provider(&base)
+            .chat_stream(&ChatRequest::default())
+            .await
+            .unwrap();
+        let mut thinking = String::new();
+        let mut saw_content = false;
+        while let Some(item) = out.recv().await {
+            match item {
+                StreamItem::Thinking(t) => thinking.push_str(&t),
+                StreamItem::Delta(_) => saw_content = true,
+                StreamItem::Final(_) => break,
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        assert_eq!(thinking, "pondering");
+        assert!(saw_content);
     }
 }

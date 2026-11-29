@@ -30,6 +30,12 @@ pub struct TurnReport {
     /// skips, verbatim). `None` when the first rung served. The UI shows
     /// this honestly instead of hiding the slide.
     pub fallback_reason: Option<String>,
+    /// Build 2 (radar §26 usage telemetry): what the winning rung reported
+    /// for the whole turn, when it reports usage at all.
+    pub usage: Option<astrid_providers::Usage>,
+    /// Build 2 (decisions A.20 gap): time to the first token of the winning
+    /// model call — the observability metric the ladder already touches.
+    pub ttft_ms: Option<u64>,
 }
 
 /// Headless approval policy (TUI mode uses the live bridge instead).
@@ -349,6 +355,8 @@ impl Session {
             ladder_slid: 0,
             model_calls,
             fallback_reason: None,
+            usage: None,
+            ttft_ms: None,
         }
     }
 
@@ -440,6 +448,10 @@ impl Session {
         let max_steps = self.cfg.max_turn_steps;
         let mut model_calls = 0usize;
         let mut tools_used = 0usize;
+        // Build 2: the winning call's time-to-first-token and usage. Reset
+        // per model call; the last call's values are what the receipt keeps.
+        let mut ttft_ms: Option<u64> = None;
+        let mut usage: Option<astrid_providers::Usage> = None;
         let mut streamed_deltas = false;
         let mut answer: Option<String> = None;
         let mut provider_seen: Option<String> = None;
@@ -488,6 +500,7 @@ impl Session {
                 ladder_slid: slid,
                 attempts,
                 protocol,
+                ttft_ms: call_ttft_ms,
                 ..
             } = match self.ladder.chat_stream(&req).await {
                 Ok(r) => r,
@@ -502,6 +515,9 @@ impl Session {
                     break;
                 }
             };
+            // Build 2 (A.20): the ladder measured the real ttft — its proof
+            // consumed the first token before the session's fold even began.
+            ttft_ms = Some(call_ttft_ms);
             model_calls += 1;
             if provider_seen.is_none() {
                 provider_seen = Some(provider_id.clone());
@@ -589,7 +605,10 @@ impl Session {
                         outcome = TurnOutcome::Failed(msg);
                         break None;
                     }
-                    Some(StreamItem::Final(resp)) => break Some(resp),
+                    Some(StreamItem::Final(resp)) => {
+                        usage = resp.usage.clone();
+                        break Some(resp);
+                    }
                     None => {
                         let msg = "stream closed without a final response".to_string();
                         self.narrate(turn_id, NarrationKind::Decision, msg.clone())
@@ -641,15 +660,21 @@ impl Session {
                     TurnOutcome::Unverified
                 };
                 if answer.is_some() {
-                    self.narrate(
-                        turn_id,
-                        NarrationKind::Completion,
-                        format!(
-                            "answered after {} model call(s), {tools_used} tool call(s)",
-                            model_calls
-                        ),
-                    )
-                    .await;
+                    // Build 2: the receipt also states ttft + tokens — the
+                    // observability metrics A.20 names, in the narration the
+                    // user already watches.
+                    let mut line = format!(
+                        "answered after {} model call(s), {tools_used} tool call(s)",
+                        model_calls
+                    );
+                    if let Some(ms) = ttft_ms {
+                        line.push_str(&format!(" · first token in {ms} ms"));
+                    }
+                    if let Some(u) = &usage {
+                        line.push_str(&format!(" · {} tok", u.total_tokens));
+                    }
+                    self.narrate(turn_id, NarrationKind::Completion, line)
+                        .await;
                 }
                 break;
             }
@@ -744,6 +769,8 @@ impl Session {
             ladder_slid,
             model_calls,
             fallback_reason,
+            usage,
+            ttft_ms,
         })
     }
 
@@ -1120,6 +1147,43 @@ mod tests {
             .await
             .expect("session");
         (session, rx, dir)
+    }
+
+    /// A usage-only SSE chunk (stream_options.include_usage): EMPTY choices.
+    fn sse_usage() -> String {
+        "{\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}"
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn turn_receipt_reports_ttft_and_usage() {
+        // Build 2 (decisions A.20 gap): the receipt's completion narration
+        // carries time-to-first-token and the token count, and TurnReport
+        // exposes both for the FFI (radar §26 usage telemetry).
+        let events = vec![sse_content("the answer"), sse_usage(), sse_finish("stop")];
+        let base = spawn_sse_slow_paced(events, Duration::from_millis(30)).await;
+        let (session, mut rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let report = session.turn("answer me").await.unwrap();
+        assert_eq!(report.provider, "fake");
+        let u = report.usage.expect("usage must reach the receipt");
+        assert_eq!(u.total_tokens, 10, "prompt 7 + completion 3");
+        let ms = report.ttft_ms.expect("ttft must reach the receipt");
+        assert!(ms > 0 && ms < 10_000, "bounded by the fake's pacing: {ms}");
+        // The same numbers land in the completion narration the UI watches.
+        // The eventlog pump forwards emitted events to the broadcast only
+        // while the runtime polls it — yield a tick first (the FFI's
+        // drain_audit drives the same pump).
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut lines = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            lines.push(format!("{ev:?}"));
+        }
+        let completion = lines
+            .iter()
+            .find(|l| l.contains("answered after"))
+            .expect("completion narration");
+        assert!(completion.contains("first token in"), "{completion}");
+        assert!(completion.contains("10 tok"), "{completion}");
     }
 
 
