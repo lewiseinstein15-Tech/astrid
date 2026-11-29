@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_run_shell_in_sandbox(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_rung_health(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_sandbox_dir(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_send_message(
@@ -890,6 +892,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_rules(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_run_shell_in_sandbox(`ptr`: Long,`command`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_rung_health(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_sandbox_dir(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1147,6 +1151,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_run_shell_in_sandbox() and 0xFFFF) != 34159) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_rung_health() and 0xFFFF) != 2183) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_sandbox_dir() and 0xFFFF) != 31589) {
@@ -1758,6 +1765,13 @@ public interface BridgeInterface {
      * tool has (30s hard cap).
      */
     fun `runShellInSandbox`(`command`: kotlin.String): ShellCommandRecord
+    
+    /**
+     * Build 2: per-rung rolling health for the Settings screen (see
+     * ProviderLadder::health_snapshot). Goes through the core mutex — the
+     * live ladder lives on the session.
+     */
+    fun `rungHealth`(): List<RungHealthRecord>
     
     /**
      * The agent sandbox folder shell commands are confined to.
@@ -2550,6 +2564,25 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         it,
         
         FfiConverterString.lower(`command`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Build 2: per-rung rolling health for the Settings screen (see
+     * ProviderLadder::health_snapshot). Goes through the core mutex — the
+     * live ladder lives on the session.
+     */
+    @Throws(BridgeException::class)override fun `rungHealth`(): List<RungHealthRecord> {
+            return FfiConverterSequenceTypeRungHealthRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_rung_health(
+        it,
+        _status)
 }
     }
     )
@@ -3792,6 +3825,59 @@ public object FfiConverterTypeRuleRecord: FfiConverterRustBuffer<RuleRecord> {
 
 
 /**
+ * Build 2: one rung's rolling health (decisions A.20 gap) — consecutive
+ * failures, remaining cooldown and the last error. The Settings screen
+ * renders it so a cooling rung says WHY it would be skipped.
+ */
+data class RungHealthRecord (
+    var `id`: kotlin.String
+    , 
+    var `consecutiveFailures`: kotlin.UInt
+    , 
+    var `cooldownSecs`: kotlin.ULong
+    , 
+    var `lastError`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRungHealthRecord: FfiConverterRustBuffer<RungHealthRecord> {
+    override fun read(buf: ByteBuffer): RungHealthRecord {
+        return RungHealthRecord(
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RungHealthRecord) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterUInt.allocationSize(value.`consecutiveFailures`) +
+            FfiConverterULong.allocationSize(value.`cooldownSecs`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`)
+    )
+
+    override fun write(value: RungHealthRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterUInt.write(value.`consecutiveFailures`, buf)
+            FfiConverterULong.write(value.`cooldownSecs`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+    }
+}
+
+
+
+/**
  * One shell command's outcome on the direct FFI surface (phase 5).
  */
 data class ShellCommandRecord (
@@ -3960,6 +4046,16 @@ data class TurnReply (
      * the fallback is shown, never hidden.
      */
     var `fallbackReason`: kotlin.String?
+    , 
+    /**
+     * Build 2: usage telemetry from the winning rung, when it reports any.
+     */
+    var `usage`: UsageRecord?
+    , 
+    /**
+     * Build 2: time to the first token of the winning model call (ms).
+     */
+    var `ttftMs`: kotlin.ULong?
     
 ){
     
@@ -3980,6 +4076,8 @@ public object FfiConverterTypeTurnReply: FfiConverterRustBuffer<TurnReply> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeUsageRecord.read(buf),
+            FfiConverterOptionalULong.read(buf),
         )
     }
 
@@ -3987,7 +4085,9 @@ public object FfiConverterTypeTurnReply: FfiConverterRustBuffer<TurnReply> {
             FfiConverterString.allocationSize(value.`reply`) +
             FfiConverterString.allocationSize(value.`provider`) +
             FfiConverterString.allocationSize(value.`turnId`) +
-            FfiConverterOptionalString.allocationSize(value.`fallbackReason`)
+            FfiConverterOptionalString.allocationSize(value.`fallbackReason`) +
+            FfiConverterOptionalTypeUsageRecord.allocationSize(value.`usage`) +
+            FfiConverterOptionalULong.allocationSize(value.`ttftMs`)
     )
 
     override fun write(value: TurnReply, buf: ByteBuffer) {
@@ -3995,6 +4095,8 @@ public object FfiConverterTypeTurnReply: FfiConverterRustBuffer<TurnReply> {
             FfiConverterString.write(value.`provider`, buf)
             FfiConverterString.write(value.`turnId`, buf)
             FfiConverterOptionalString.write(value.`fallbackReason`, buf)
+            FfiConverterOptionalTypeUsageRecord.write(value.`usage`, buf)
+            FfiConverterOptionalULong.write(value.`ttftMs`, buf)
     }
 }
 
@@ -4048,6 +4150,53 @@ public object FfiConverterTypeUploadRecord: FfiConverterRustBuffer<UploadRecord>
             FfiConverterString.write(value.`sha256`, buf)
             FfiConverterULong.write(value.`bytes`, buf)
             FfiConverterULong.write(value.`createdAt`, buf)
+    }
+}
+
+
+
+/**
+ * Build 2: provider-reported token accounting for a turn (radar §26), when
+ * the serving rung reports usage. Null = the rung does not report it.
+ */
+data class UsageRecord (
+    var `promptTokens`: kotlin.ULong
+    , 
+    var `completionTokens`: kotlin.ULong
+    , 
+    var `totalTokens`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUsageRecord: FfiConverterRustBuffer<UsageRecord> {
+    override fun read(buf: ByteBuffer): UsageRecord {
+        return UsageRecord(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: UsageRecord) = (
+            FfiConverterULong.allocationSize(value.`promptTokens`) +
+            FfiConverterULong.allocationSize(value.`completionTokens`) +
+            FfiConverterULong.allocationSize(value.`totalTokens`)
+    )
+
+    override fun write(value: UsageRecord, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`promptTokens`, buf)
+            FfiConverterULong.write(value.`completionTokens`, buf)
+            FfiConverterULong.write(value.`totalTokens`, buf)
     }
 }
 
@@ -4174,6 +4323,38 @@ public object FfiConverterTypeBridgeError : FfiConverterRustBuffer<BridgeExcepti
 /**
  * @suppress
  */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
     override fun read(buf: ByteBuffer): kotlin.String? {
         if (buf.get().toInt() == 0) {
@@ -4228,6 +4409,38 @@ public object FfiConverterOptionalTypeApprovalRequest: FfiConverterRustBuffer<Ap
         } else {
             buf.put(1)
             FfiConverterTypeApprovalRequest.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeUsageRecord: FfiConverterRustBuffer<UsageRecord?> {
+    override fun read(buf: ByteBuffer): UsageRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeUsageRecord.read(buf)
+    }
+
+    override fun allocationSize(value: UsageRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeUsageRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: UsageRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeUsageRecord.write(value, buf)
         }
     }
 }
@@ -4592,6 +4805,34 @@ public object FfiConverterSequenceTypeRuleRecord: FfiConverterRustBuffer<List<Ru
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeRuleRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRungHealthRecord: FfiConverterRustBuffer<List<RungHealthRecord>> {
+    override fun read(buf: ByteBuffer): List<RungHealthRecord> {
+        val len = buf.getInt()
+        return List<RungHealthRecord>(len) {
+            FfiConverterTypeRungHealthRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RungHealthRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRungHealthRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RungHealthRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRungHealthRecord.write(it, buf)
         }
     }
 }

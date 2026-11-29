@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2 (versionCode 2020) — Build 2: streaming core + providers
+
+Build 2 turns the streaming surface into observability and closes the audit's documented gaps. Plan: `docs/BUILD-2-PLAN.md` (reconstructed in-tree — the original was lost to the Build 1 rollback).
+
+- **Usage/token telemetry (radar §26/§29, decisions A.20)**: the OpenAI pump parses `usage` chunks (including the `include_usage` chunk with an empty `choices` array) and non-streaming bodies; `ChatResponse`/`LadderResult`/`TurnReport`/FFI `TurnReply` carry it; the completion narration states the receipt in one line — `answered after N model call(s), M tool call(s) · first token in X ms · Y tok`. Rungs that don't report usage stay honestly None.
+- **Time-to-first-token, measured by the ladder**: the pre-commit proof consumes the first streamed item, so the session cannot measure ttft — the ladder records rung start → proven first item and the receipt carries it (`TurnReply.ttftMs`).
+- **Reasoning-parser parity (audit row 16 caveat RESOLVED)**: the pump accepts `delta.reasoning` alongside `delta.reasoning_content` — providers sending the bare key keep their thinking stream, exactly as `docs/tool-calls-evidence.md` promised since 0.1.6.2.
+- **Rung health surfaced**: `health_snapshot()` / FFI `rung_health()` / Settings › Providers health line — consecutive failures, remaining cooldown, last error, refreshed after each self-test; a cooling rung says WHY it would be skipped.
+- **Test-suite honesty fixes**: `MultiReplyFake` auto-starts (the three scripted-SSE tests never called `start()` — 300 s "error sending request" stalls), hermetic offline ladders fail loudly in both UI `@Before`s, ChatScreen flips Ready when the turn ends (not when the transcript refresh lands), typingHi waits for the user bubble like it already waited for the reply.
+- Tests: astrid 5/0, providers 54/0 (three new Build 2 tests); full Kotlin suite re-run on the final tree.
+
 ## 0.2.1 (versionCode 2010) — Build 1: capability radar integration
 
 The radar master (§Q normalized event envelope, §K capability registry) becomes code, and the project gains an honest self-report.

@@ -80,7 +80,15 @@ class AstridUiTest {
         } catch (e: Exception) {
             throw IllegalStateException("hermetic provider clear failed", e)
         }
-        runCatching { bridge.setLadder(listOf("offline")) }
+        // Hermetic, LOUDLY (Build 2): without this ladder the built-in rungs
+        // are real network endpoints and every send test stalls 30 s per rung
+        // (the first-token timeout) — a silent failure here poisons the
+        // shared bridge for every later send test.
+        try {
+            bridge.setLadder(listOf("offline"))
+        } catch (e: Exception) {
+            throw IllegalStateException("hermetic offline ladder refused", e)
+        }
         // ApprovalFlowTest runs before this class and its popup test leaves
         // an approval pending on the shared bridge singleton; the ApprovalHost
         // scrim would then cover the drawer/chat/knowledge screens. Resolve
@@ -260,6 +268,13 @@ class AstridUiTest {
                 .fetchSemanticsNodes().isEmpty() &&
                 compose.onAllNodesWithTag("msg/assistant", useUnmergedTree = true)
                     .fetchSemanticsNodes().isNotEmpty()
+        }
+        // The user bubble rides the SAME transcript refresh as the reply —
+        // which can land one recomposition after the live turn bubble. Give
+        // the refresh the same courtesy the reply got (Build 2: the send
+        // handler flips Ready before the refresh; this waits for BOTH).
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText("hi").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("hi").assertExists()
 

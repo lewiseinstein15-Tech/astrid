@@ -54,8 +54,14 @@ class InstallAndRunEvidenceTest {
     fun hermeticLadder() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         AstridBridge.init(context.filesDir)
-        // Hermetic: answer from the offline agent, never the internet.
-        runCatching { bridge.setLadder(listOf("offline")) }
+        // Hermetic, LOUDLY (Build 2): answer from the offline agent, never
+        // the internet — a swallowed failure here means real network rungs
+        // and 30 s stalls that look exactly like the Ready-chip race.
+        try {
+            bridge.setLadder(listOf("offline"))
+        } catch (e: Exception) {
+            throw IllegalStateException("hermetic offline ladder refused", e)
+        }
         // A leftover pending approval would scrim the screen (see AstridUiTest).
         derivePendingApproval(bridge)?.let { p ->
             runCatching {

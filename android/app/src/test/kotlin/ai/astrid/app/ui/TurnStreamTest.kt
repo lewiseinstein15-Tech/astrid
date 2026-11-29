@@ -462,7 +462,15 @@ class TurnStreamTest {
     private class MultiReplyFake(server: ServerSocket, private val scripts: Map<Int, List<String>>) {
         private val fake = ServerSseScripted(server, scripts)
         val port: Int get() = fake.port
-        fun start() { fake.start() }
+        // Build 2 fix: every test that uses this fake points a rung at its
+        // port immediately after construction — none of them called start()
+        // (nothing accepted; the request sat in the listen backlog until
+        // reqwest's 300 s timeout reported "error sending request", the
+        // rung slid to offline and the test saw the wrong provider). Start
+        // in the constructor, exactly like the startFake() helper does for
+        // FakeSse. Drains request headers AND the full Content-Length body
+        // before replying (the RST-mid-send discipline from 0.1.6.2).
+        init { fake.start() }
         fun stop() { fake.stop() }
 
         private class ServerSseScripted(

@@ -110,6 +110,12 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
         mutableStateOf(runCatching { bridge.ladderRungs() }.getOrDefault(emptyList()))
     }
     var reports by remember { mutableStateOf(mapOf<String, NetSelfTestReport>()) }
+    // Build 2 (decisions A.20): per-rung rolling health — failures, cooldown
+    // and last error, rendered under each rung so a cooling rung says WHY it
+    // would be skipped.
+    var rungHealth by remember {
+        mutableStateOf(runCatching { bridge.rungHealth().associate { it.id to it } }.getOrDefault(emptyMap()))
+    }
     var testing by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -124,13 +130,15 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
         scope.launch {
             testing = id
             reports = reports + (id to runCatching {
-                withContext(Dispatchers.IO) { bridge.netSelftest(id) }
+                withContext(Dispatchers.IO) { bridge.netSelfTest(id) }
             }.getOrElse { e ->
                 NetSelfTestReport(
                     id,
                     listOf(NetSelfTestCheck("error", false, "${e::class.simpleName}: ${e.message}", 0uL))
                 )
             })
+            // A self-test attempt also moves the rung's rolling health.
+            rungHealth = runCatching { bridge.rungHealth().associate { it.id to it } }.getOrDefault(rungHealth)
             testing = null
         }
     }
@@ -210,6 +218,27 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
                 tag = "rung/${rung.id}"
             )
             if (rung.id != "offline") {
+                rungHealth[rung.id]?.let { h ->
+                    if (h.consecutiveFailures > 0 || h.cooldownSecs > 0) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Dot(if (h.cooldownSecs > 0) Danger else AccentOrange)
+                            Spacer(Modifier.size(8.dp))
+                            KitText(
+                                buildString {
+                                    append("health: ${h.consecutiveFailures} failure(s)")
+                                    if (h.cooldownSecs > 0) append(" · cooldown ${h.cooldownSecs}s")
+                                    h.lastError?.let { append(" · last: ${it.take(80)}") }
+                                },
+                                if (h.cooldownSecs > 0) Danger else AccentOrange,
+                                11,
+                                FontWeight.Medium
+                            )
+                        }
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

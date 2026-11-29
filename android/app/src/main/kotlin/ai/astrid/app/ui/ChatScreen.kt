@@ -174,8 +174,12 @@ fun ChatScreen(
             runCatching { bridge.appendEvent("chat.error", "${e::class.simpleName}: ${e.message}") }
         }
         attachments = emptyList()
-        messages = loadMessages(bridge)
+        // The header flips to Ready the moment the turn ENDS — not when the
+        // transcript finishes refreshing: loadMessages hops to IO and back,
+        // so a reply could land on screen while `sending` was still true for
+        // a frame (the InstallAndRun evidence race, turn 2).
         sending = false
+        messages = loadMessages(bridge)
         pendingSend = null
     }
     // 0.1.6.2: poll the live stream while a turn runs — 60 ms cadence on
