@@ -8,15 +8,18 @@ plugins {
 
 // ---------------------------------------------------------------------------
 // Version: ONE source of truth — the VERSION file at the repo root.
-// Format major.minor.phase[.fix], e.g. "0.1.3.3" (phase 3, third reject).
+// Format major.minor.phase[.fix], e.g. "0.2.1" (Build 1 of minor 2).
 //   versionName = the file content, verbatim
-//   versionCode = phase * 100 + fix        (0.1.3.3 -> 303)
+//   versionCode = minor * 1000 + phase * 10 + fix   (0.2.1 -> 2010)
+//   (was phase * 100 + fix through 0.1.6.2 = 602; the new scheme gives each
+//    minor its own thousand-band, so 0.2.x never collides with 0.1.x)
 // The Rust core bakes the same file in at compile time (build.rs -> ASTRID_VERSION),
 // so the Chat card, the About screen, and the APK manifest always agree.
 // ---------------------------------------------------------------------------
 val astridVersion = rootProject.file("../VERSION").readText().trim()
 val astridVersionParts = astridVersion.split('.')
 check(astridVersionParts.size >= 3) { "VERSION must be major.minor.phase[.fix], got '$astridVersion'" }
+val astridMinor = astridVersionParts[1].toInt()
 val astridPhase = astridVersionParts[2].toInt()
 val astridFix = astridVersionParts.getOrNull(3)?.toInt() ?: 0
 
@@ -30,7 +33,7 @@ android {
         applicationId = "ai.astrid.app"
         minSdk = 35
         targetSdk = 36
-        versionCode = astridPhase * 100 + astridFix
+        versionCode = astridMinor * 1000 + astridPhase * 10 + astridFix
         versionName = astridVersion
         ndk {
             abiFilters += listOf("arm64-v8a")

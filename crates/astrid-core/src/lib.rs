@@ -4,15 +4,20 @@
 //! receipts, config, the kernel intent gate, and the hook contract.
 
 pub mod config;
+pub mod envelope;
 pub mod error;
 pub mod events;
 pub mod hooks;
 pub mod ids;
 pub mod kernel;
+pub mod registry;
 
 pub use config::{
     AstridConfig, BUILTIN_LADDER, HooksConfig, McpConfig, McpServerConfig, PluginsConfig, Profile,
     ProviderConfig, ProvidersConfig, TuiConfig,
+};
+pub use envelope::{
+    redact_payload, redact_text, Channel, RadarEnvelope, Visibility,
 };
 pub use error::{Error, Result};
 pub use events::{
@@ -21,6 +26,7 @@ pub use events::{
 pub use hooks::{run_hook, HookDecision, HookEvent, HookRegistry, HookSpec, HOOK_EVENT_COUNT};
 pub use ids::{new_id, now_iso};
 pub use kernel::{capability_reply, classify, identity_reply, small_talk_reply, Intent};
+pub use registry::{build_registry, CapabilityEntry};
 
 /// Protocol version of the receipt/event taxonomy (see docs/PROTOCOLS.md).
 pub const EVENT_TAXONOMY_VERSION: &str = "1.0";

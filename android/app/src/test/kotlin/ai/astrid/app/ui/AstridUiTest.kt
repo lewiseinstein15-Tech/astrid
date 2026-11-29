@@ -48,10 +48,12 @@ class AstridUiTest {
     private val version: String =
         requireNotNull(System.getProperty("astrid.version")) { "astrid.version property not set" }
 
-    /** versionCode = phase*100 + fix, computed — never hardcoded per release. */
+    /** versionCode = minor*1000 + phase*10 + fix, computed — never hardcoded per release. */
     private val expectedVersionCode: Int =
         version.split('.').let { p ->
-            (p.getOrNull(2)?.toInt() ?: 0) * 100 + (p.getOrNull(3)?.toInt() ?: 0)
+            (p.getOrNull(1)?.toInt() ?: 0) * 1000 +
+                (p.getOrNull(2)?.toInt() ?: 0) * 10 +
+                (p.getOrNull(3)?.toInt() ?: 0)
         }
 
     private val bridge get() = AstridBridge.bridge
@@ -544,6 +546,6 @@ class AstridUiTest {
         compose.onNodeWithTag("settings/about").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Astrid $version").assertIsDisplayed()
-        compose.onNodeWithText("versionCode $expectedVersionCode (phase × 100 + fix)").assertIsDisplayed()
+        compose.onNodeWithText("versionCode $expectedVersionCode (minor × 1000 + phase × 10 + fix)").assertIsDisplayed()
     }
 }

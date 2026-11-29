@@ -14,8 +14,15 @@
 //! - approval_rules    — pattern → allow/deny rules (enforcement: phase 9)
 //! - tasks             — scheduler rows mirrored by Android WorkManager
 //! - kv                — small config JSON blobs (provider config, active session)
+//! - envelope_events   — radar-Q normalized envelopes (Build 1), redacted at
+//!                        rest; the row id IS the 1-based sequence
+//! - capabilities      — the radar-K registry snapshot synced from
+//!                        astrid_core::registry::build_registry() at boot
 
+use astrid_core::envelope::{redact_payload, RadarEnvelope};
+use astrid_core::registry::CapabilityEntry;
 use rusqlite::{params, Connection};
+use serde_json::json;
 use uniffi::Record;
 
 pub(crate) fn now_ms() -> u64 {
@@ -100,6 +107,28 @@ pub struct TaskRecord {
     pub created_at: u64,
 }
 
+/// One capability-registry row (radar-K snapshot synced at boot).
+#[derive(Debug, Clone, Record)]
+pub struct CapabilityRecord {
+    pub id: String,
+    pub name: String,
+    /// Radar taxonomy section, e.g. "A.8" (docs/radar/decisions.md).
+    pub category: String,
+    pub description: String,
+    pub module: String,
+    pub entrypoint: String,
+    /// "linux-tui", "android", or "both".
+    pub platform: String,
+    /// built | partial | minimal | absent — TRUE to docs/audit.md.
+    pub status: String,
+    pub risk: String,
+    pub offline: String,
+    pub tests: Vec<String>,
+    pub evidence: String,
+    pub enabled: bool,
+    pub updated_at: String,
+}
+
 /// The SQLite handle. `Connection` is not `Sync`; every access goes through
 /// the mutex because the UI polls from its main thread while the core drain
 /// task and the WorkManager worker write from theirs.
@@ -182,6 +211,39 @@ impl Store {
             CREATE TABLE IF NOT EXISTS kv (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS envelope_events (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id        TEXT NOT NULL,
+                run_id          TEXT NOT NULL,
+                task_id         TEXT,
+                agent_id        TEXT,
+                parent_agent_id TEXT,
+                step_id         TEXT,
+                timestamp       TEXT NOT NULL,
+                provider        TEXT,
+                model           TEXT,
+                event_type      TEXT NOT NULL,
+                channel         TEXT NOT NULL,
+                visibility      TEXT NOT NULL,
+                payload         TEXT NOT NULL,
+                terminal        INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS capabilities (
+                id          TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                category    TEXT NOT NULL,
+                description TEXT NOT NULL,
+                module      TEXT NOT NULL,
+                entrypoint  TEXT NOT NULL,
+                platform    TEXT NOT NULL,
+                status      TEXT NOT NULL,
+                risk        TEXT NOT NULL,
+                offline     TEXT NOT NULL,
+                tests       TEXT NOT NULL,
+                evidence    TEXT NOT NULL,
+                enabled     INTEGER NOT NULL,
+                updated_at  TEXT NOT NULL
             );
             "#,
         )?;
@@ -605,6 +667,142 @@ impl Store {
                 every_minutes: r.get::<_, i64>(2)? as u32,
                 enabled: r.get::<_, i64>(3)? != 0,
                 created_at: r.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        rows.collect()
+    }
+
+    // ---- radar-Q envelopes (Build 1) -----------------------------------
+
+    /// Persist one radar-Q envelope. The row id IS the sequence. The payload
+    /// is redacted AGAIN here — whatever a caller passed in, nothing
+    /// unredacted ever reaches disk (radar §Q: "enforce permission and
+    /// redaction before persistence or display").
+    pub fn append_envelope(&self, env: &RadarEnvelope) -> rusqlite::Result<u64> {
+        let payload = redact_payload(&env.payload).to_string();
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO envelope_events
+             (event_id, run_id, task_id, agent_id, parent_agent_id, step_id,
+              timestamp, provider, model, event_type, channel, visibility,
+              payload, terminal)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                env.event_id,
+                env.run_id,
+                env.task_id,
+                env.agent_id,
+                env.parent_agent_id,
+                env.step_id,
+                env.timestamp,
+                env.provider,
+                env.model,
+                env.event_type,
+                env.channel.as_str(),
+                env.visibility.as_str(),
+                payload,
+                env.terminal as i64,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid() as u64)
+    }
+
+    /// Replay every envelope after `since` (inclusive-exclusive, sequence
+    /// order): (sequence, full radar-Q JSON). The UI polls the live ring;
+    /// replay is the durable counterpart (radar §30: "Event persistence",
+    /// "Replay").
+    pub fn replay_envelopes(&self, since: u64, limit: u32) -> rusqlite::Result<Vec<(u64, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, event_id, run_id, task_id, agent_id, parent_agent_id,
+                    step_id, timestamp, provider, model, event_type, channel,
+                    visibility, payload, terminal
+             FROM envelope_events WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since as i64, limit], |r| {
+            let id: i64 = r.get(0)?;
+            let payload_raw: String = r.get(13)?;
+            let env = json!({
+                "event_id": r.get::<_, String>(1)?,
+                "sequence": id,
+                "run_id": r.get::<_, String>(2)?,
+                "task_id": r.get::<_, Option<String>>(3)?,
+                "agent_id": r.get::<_, Option<String>>(4)?,
+                "parent_agent_id": r.get::<_, Option<String>>(5)?,
+                "step_id": r.get::<_, Option<String>>(6)?,
+                "timestamp": r.get::<_, String>(7)?,
+                "provider": r.get::<_, Option<String>>(8)?,
+                "model": r.get::<_, Option<String>>(9)?,
+                "event_type": r.get::<_, String>(10)?,
+                "channel": r.get::<_, String>(11)?,
+                "visibility": r.get::<_, String>(12)?,
+                "payload": serde_json::from_str::<serde_json::Value>(&payload_raw)
+                    .unwrap_or(serde_json::Value::Null),
+                "terminal": r.get::<_, i64>(14)? != 0,
+            });
+            Ok((id as u64, env.to_string()))
+        })?;
+        rows.collect()
+    }
+
+    pub fn envelope_count(&self) -> rusqlite::Result<u64> {
+        let conn = self.lock();
+        conn.query_row("SELECT COUNT(*) FROM envelope_events", [], |r| {
+            r.get::<_, i64>(0).map(|n| n as u64)
+        })
+    }
+
+    // ---- radar-K registry snapshot (Build 1) ----------------------------
+
+    /// Replace the persisted registry snapshot (called at boot). One UPSERT
+    /// per entry keeps the table authoritative for the current binary.
+    pub fn sync_capabilities(&self, entries: &[CapabilityEntry]) -> rusqlite::Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM capabilities", [])?;
+        for e in entries {
+            tx.execute(
+                "INSERT INTO capabilities
+                 (id, name, category, description, module, entrypoint, platform,
+                  status, risk, offline, tests, evidence, enabled, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    e.id, e.name, e.category, e.description, e.module, e.entrypoint,
+                    e.platform, e.status, e.risk, e.offline,
+                    serde_json::to_string(&e.tests).unwrap_or_else(|_| "[]".into()),
+                    e.evidence, e.enabled as i64, e.updated_at,
+                ],
+            )?;
+        }
+        let n = entries.len();
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn list_capabilities(&self) -> rusqlite::Result<Vec<CapabilityRecord>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, category, description, module, entrypoint, platform,
+                    status, risk, offline, tests, evidence, enabled, updated_at
+             FROM capabilities ORDER BY category, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let tests_raw: String = r.get(10)?;
+            Ok(CapabilityRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                description: r.get(3)?,
+                module: r.get(4)?,
+                entrypoint: r.get(5)?,
+                platform: r.get(6)?,
+                status: r.get(7)?,
+                risk: r.get(8)?,
+                offline: r.get(9)?,
+                tests: serde_json::from_str(&tests_raw).unwrap_or_default(),
+                evidence: r.get(11)?,
+                enabled: r.get::<_, i64>(12)? != 0,
+                updated_at: r.get(13)?,
             })
         })?;
         rows.collect()

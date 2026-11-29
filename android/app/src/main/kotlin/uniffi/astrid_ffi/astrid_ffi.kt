@@ -689,6 +689,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_approval_request(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_capabilities(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_chat_sessions(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_clear_provider(
@@ -696,6 +698,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_connectors(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_delete_rule(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_envelope_count(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_event_count(
     ): Int
@@ -734,6 +738,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_record_photo(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_remember(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_replay_envelopes(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_resolve_approval(
     ): Int
@@ -825,6 +831,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_approval_request(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_capabilities(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_chat_sessions(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_clear_provider(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -833,6 +841,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_delete_rule(`ptr`: Long,`id`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_astrid_ffi_fn_method_bridge_envelope_count(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_astrid_ffi_fn_method_bridge_event_count(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_astrid_ffi_fn_method_bridge_forget_memory(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -870,6 +880,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_record_photo(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_remember(`ptr`: Long,`topic`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_replay_envelopes(`ptr`: Long,`since`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_resolve_approval(`ptr`: Long,`approved`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -1047,6 +1059,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_approval_request() and 0xFFFF) != 50972) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_capabilities() and 0xFFFF) != 54710) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_chat_sessions() and 0xFFFF) != 45533) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1057,6 +1072,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_delete_rule() and 0xFFFF) != 48449) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_envelope_count() and 0xFFFF) != 24073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_event_count() and 0xFFFF) != 25368) {
@@ -1114,6 +1132,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_remember() and 0xFFFF) != 10427) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_replay_envelopes() and 0xFFFF) != 40111) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_resolve_approval() and 0xFFFF) != 26762) {
@@ -1612,6 +1633,13 @@ public interface BridgeInterface {
      */
     fun `approvalRequest`(): ApprovalRequest?
     
+    /**
+     * Build 1 (radar-K): the capability registry, synced from the core at
+     * boot and persisted. Statuses are docs/audit.md truths — the app
+     * renders built, partial, minimal AND absent rows.
+     */
+    fun `capabilities`(): List<CapabilityRecord>
+    
     fun `chatSessions`(): List<ChatSessionRecord>
     
     /**
@@ -1625,6 +1653,11 @@ public interface BridgeInterface {
     fun `connectors`(): List<ConnectorRecord>
     
     fun `deleteRule`(`id`: kotlin.Long): kotlin.Boolean
+    
+    /**
+     * Build 1: how many radar-Q envelopes are persisted.
+     */
+    fun `envelopeCount`(): kotlin.ULong
     
     fun `eventCount`(): kotlin.ULong
     
@@ -1695,6 +1728,13 @@ public interface BridgeInterface {
     fun `recordPhoto`(`path`: kotlin.String): PhotoRecord
     
     fun `remember`(`topic`: kotlin.String, `body`: kotlin.String): kotlin.String
+    
+    /**
+     * Build 1 (radar-Q): replay the persisted envelopes after `since`, in
+     * sequence order, one radar-Q JSON per row. The live ring is the
+     * real-time surface; this is its durable counterpart.
+     */
+    fun `replayEnvelopes`(`since`: kotlin.ULong): List<kotlin.String>
     
     /**
      * Answer the pending turn-loop approval (the one the core asked via
@@ -2020,6 +2060,25 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * Build 1 (radar-K): the capability registry, synced from the core at
+     * boot and persisted. Statuses are docs/audit.md truths — the app
+     * renders built, partial, minimal AND absent rows.
+     */
+    @Throws(BridgeException::class)override fun `capabilities`(): List<CapabilityRecord> {
+            return FfiConverterSequenceTypeCapabilityRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_capabilities(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(BridgeException::class)override fun `chatSessions`(): List<ChatSessionRecord> {
             return FfiConverterSequenceTypeChatSessionRecord.lift(
     callWithHandle {
@@ -2075,6 +2134,23 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         it,
         
         FfiConverterLong.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Build 1: how many radar-Q envelopes are persisted.
+     */
+    @Throws(BridgeException::class)override fun `envelopeCount`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_envelope_count(
+        it,
+        _status)
 }
     }
     )
@@ -2380,6 +2456,26 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         
         FfiConverterString.lower(`topic`),
         FfiConverterString.lower(`body`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Build 1 (radar-Q): replay the persisted envelopes after `since`, in
+     * sequence order, one radar-Q JSON per row. The live ring is the
+     * real-time surface; this is its durable counterpart.
+     */
+    @Throws(BridgeException::class)override fun `replayEnvelopes`(`since`: kotlin.ULong): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_replay_envelopes(
+        it,
+        
+        FfiConverterULong.lower(`since`),_status)
 }
     }
     )
@@ -2952,6 +3048,116 @@ public object FfiConverterTypeApprovalRequest: FfiConverterRustBuffer<ApprovalRe
     override fun write(value: ApprovalRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`kind`, buf)
             FfiConverterString.write(value.`details`, buf)
+    }
+}
+
+
+
+/**
+ * One capability-registry row (radar-K snapshot synced at boot).
+ */
+data class CapabilityRecord (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * Radar taxonomy section, e.g. "A.8" (docs/radar/decisions.md).
+     */
+    var `category`: kotlin.String
+    , 
+    var `description`: kotlin.String
+    , 
+    var `module`: kotlin.String
+    , 
+    var `entrypoint`: kotlin.String
+    , 
+    /**
+     * "linux-tui", "android", or "both".
+     */
+    var `platform`: kotlin.String
+    , 
+    /**
+     * built | partial | minimal | absent — TRUE to docs/audit.md.
+     */
+    var `status`: kotlin.String
+    , 
+    var `risk`: kotlin.String
+    , 
+    var `offline`: kotlin.String
+    , 
+    var `tests`: List<kotlin.String>
+    , 
+    var `evidence`: kotlin.String
+    , 
+    var `enabled`: kotlin.Boolean
+    , 
+    var `updatedAt`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCapabilityRecord: FfiConverterRustBuffer<CapabilityRecord> {
+    override fun read(buf: ByteBuffer): CapabilityRecord {
+        return CapabilityRecord(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CapabilityRecord) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`category`) +
+            FfiConverterString.allocationSize(value.`description`) +
+            FfiConverterString.allocationSize(value.`module`) +
+            FfiConverterString.allocationSize(value.`entrypoint`) +
+            FfiConverterString.allocationSize(value.`platform`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterString.allocationSize(value.`risk`) +
+            FfiConverterString.allocationSize(value.`offline`) +
+            FfiConverterSequenceString.allocationSize(value.`tests`) +
+            FfiConverterString.allocationSize(value.`evidence`) +
+            FfiConverterBoolean.allocationSize(value.`enabled`) +
+            FfiConverterString.allocationSize(value.`updatedAt`)
+    )
+
+    override fun write(value: CapabilityRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`category`, buf)
+            FfiConverterString.write(value.`description`, buf)
+            FfiConverterString.write(value.`module`, buf)
+            FfiConverterString.write(value.`entrypoint`, buf)
+            FfiConverterString.write(value.`platform`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterString.write(value.`risk`, buf)
+            FfiConverterString.write(value.`offline`, buf)
+            FfiConverterSequenceString.write(value.`tests`, buf)
+            FfiConverterString.write(value.`evidence`, buf)
+            FfiConverterBoolean.write(value.`enabled`, buf)
+            FfiConverterString.write(value.`updatedAt`, buf)
     }
 }
 
@@ -4078,6 +4284,34 @@ public object FfiConverterSequenceTypeAgentRecord: FfiConverterRustBuffer<List<A
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAgentRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeCapabilityRecord: FfiConverterRustBuffer<List<CapabilityRecord>> {
+    override fun read(buf: ByteBuffer): List<CapabilityRecord> {
+        val len = buf.getInt()
+        return List<CapabilityRecord>(len) {
+            FfiConverterTypeCapabilityRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<CapabilityRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeCapabilityRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<CapabilityRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeCapabilityRecord.write(it, buf)
         }
     }
 }

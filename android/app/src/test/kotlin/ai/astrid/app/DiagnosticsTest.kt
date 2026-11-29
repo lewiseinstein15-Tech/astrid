@@ -34,7 +34,7 @@ class DiagnosticsTest {
         val text = file.readText()
         assertTrue(file.name.startsWith("crash-"))
         assertTrue(text.contains("CRASH "))
-        assertTrue(text.contains("0.1.6."))
+        assertTrue(text.contains("0.2."))
         assertTrue(text.contains("the composer froze"))
         assertTrue(text.contains("ChatScreen.kt:88"))
     }

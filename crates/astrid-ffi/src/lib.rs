@@ -18,7 +18,10 @@ mod store;
 
 use astrid::session::{HeadlessApproval, Session, TurnReport};
 use astrid_core::config::{AstridConfig, Profile, ProviderConfig, ProvidersConfig};
+use astrid_core::envelope::RadarEnvelope;
 use astrid_core::events::{Event, NarrationKind, TurnOutcome};
+use astrid_core::ids::new_id;
+use astrid_core::registry::build_registry;
 use astrid_tools::GateDecision;
 use astrid_memory::protocol::PageSummary;
 use sha2::{Digest, Sha256};
@@ -29,7 +32,7 @@ use std::time::{Duration, Instant};
 use store::{Store, now_ms};
 use uniffi::Record;
 
-pub use store::{ChatMessageRecord, ChatSessionRecord, ConnectorRecord, EventRecord, PhotoRecord, RuleRecord, TaskRecord, UploadRecord};
+pub use store::{CapabilityRecord, ChatMessageRecord, ChatSessionRecord, ConnectorRecord, EventRecord, PhotoRecord, RuleRecord, TaskRecord, UploadRecord};
 
 /// Who the app is. The UI renders this on its first screen instead of
 /// hardcoding strings; the version comes from the repo-root VERSION file.
@@ -375,6 +378,9 @@ pub struct Bridge {
     /// 0.1.6.2: the turn's cancel flag, cloned out at attach. stopTurn
     /// reaches it WITHOUT the core mutex (which the turn holds throughout).
     turn_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// Build 1: this run's id, stamped into every persisted radar-Q envelope
+    /// (radar §Q run_id). New id per process start — replay can group by run.
+    current_run: String,
 }
 
 /// The waiting turn-loop approval, for the live popup (phase 5.1).
@@ -599,6 +605,7 @@ impl Bridge {
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
+            current_run: new_id("run"),
         }
     }
 
@@ -607,9 +614,15 @@ impl Bridge {
     #[uniffi::constructor]
     pub fn with_store(path: String) -> Result<Self, BridgeError> {
         let store = Store::open(&path).map_err(|e| BridgeError::Store { msg: e.to_string() })?;
+        let current_run = new_id("run");
+        let boot = format!("Astrid core {} booted", env!("ASTRID_VERSION"));
         store
-            .append("core.boot", &format!("Astrid core {} booted", env!("ASTRID_VERSION")))
+            .append("core.boot", &boot)
             .map_err(|e| BridgeError::Store { msg: e.to_string() })?;
+        // Build 1: the boot marker rides the radar-Q stream too, and the
+        // radar-K registry snapshot is synced (capabilities table).
+        let _ = store.append_envelope(&RadarEnvelope::custom("core.boot", &boot, &current_run));
+        let _ = store.sync_capabilities(&build_registry());
         Ok(Bridge {
             started_at_ms: now_ms(),
             store: Some(Arc::new(store)),
@@ -618,6 +631,7 @@ impl Bridge {
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
+            current_run,
         })
     }
 
@@ -640,9 +654,13 @@ impl Bridge {
         first_token_timeout_secs: u64,
     ) -> Result<Self, BridgeError> {
         let store = Store::open(&db_path).map_err(|e| BridgeError::Store { msg: e.to_string() })?;
+        let current_run = new_id("run");
+        let boot = format!("Astrid core {} booted", env!("ASTRID_VERSION"));
         store
-            .append("core.boot", &format!("Astrid core {} booted", env!("ASTRID_VERSION")))
+            .append("core.boot", &boot)
             .map_err(|e| BridgeError::Store { msg: e.to_string() })?;
+        let _ = store.append_envelope(&RadarEnvelope::custom("core.boot", &boot, &current_run));
+        let _ = store.sync_capabilities(&build_registry());
         let bridge = Bridge {
             started_at_ms: now_ms(),
             store: Some(Arc::new(store)),
@@ -651,6 +669,7 @@ impl Bridge {
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
+            current_run,
         };
         bridge.attach_core_with_timeout(PathBuf::from(data_dir), first_token_timeout_secs)?;
         Ok(bridge)
@@ -701,7 +720,12 @@ impl Bridge {
 
     pub fn append_event(&self, kind: String, text: String) -> Result<EventRecord, BridgeError> {
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
-        map_store(s.append(&kind, &text))
+        let row = map_store(s.append(&kind, &text))?;
+        // Build 1: every persisted audit row also lands on the radar-Q
+        // stream (custom channel), stamped with this run's id.
+        let env = RadarEnvelope::custom(&kind, &text, &self.current_run);
+        let _ = map_store(s.append_envelope(&env));
+        Ok(row)
     }
 
     pub fn recent_events(&self, limit: u32) -> Result<Vec<EventRecord>, BridgeError> {
@@ -719,6 +743,31 @@ impl Bridge {
     pub fn event_count(&self) -> Result<u64, BridgeError> {
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
         map_store(s.count())
+    }
+
+    /// Build 1 (radar-K): the capability registry, synced from the core at
+    /// boot and persisted. Statuses are docs/audit.md truths — the app
+    /// renders built, partial, minimal AND absent rows.
+    pub fn capabilities(&self) -> Result<Vec<CapabilityRecord>, BridgeError> {
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        map_store(s.list_capabilities())
+    }
+
+    /// Build 1 (radar-Q): replay the persisted envelopes after `since`, in
+    /// sequence order, one radar-Q JSON per row. The live ring is the
+    /// real-time surface; this is its durable counterpart.
+    pub fn replay_envelopes(&self, since: u64) -> Result<Vec<String>, BridgeError> {
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        map_store(
+            s.replay_envelopes(since, 10_000)
+                .map(|rows| rows.into_iter().map(|(_, json)| json).collect()),
+        )
+    }
+
+    /// Build 1: how many radar-Q envelopes are persisted.
+    pub fn envelope_count(&self) -> Result<u64, BridgeError> {
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        map_store(s.envelope_count())
     }
 
     // ---- chat -----------------------------------------------------------
@@ -1606,6 +1655,11 @@ impl Bridge {
                     if let Some((kind, text)) = event_row(&event) {
                         let _ = store.append(&kind, &text);
                     }
+                    // Build 1: the radar-Q envelope rides along with the
+                    // audit row (taxonomy events fold; deltas too — they are
+                    // real stream events, the audit log just doesn't render).
+                    let env = RadarEnvelope::from_taxonomy(&event, &self.current_run);
+                    let _ = store.append_envelope(&env);
                 }
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
                 Err(_) => break,
@@ -1650,6 +1704,8 @@ impl Bridge {
                         if let Some((kind, text)) = event_row(&event) {
                             let _ = store.append(&kind, &text);
                         }
+                        let env = RadarEnvelope::from_taxonomy(&event, &self.current_run);
+                        let _ = store.append_envelope(&env);
                     }
                     Ok(Err(_)) => break, // sender dropped: stream closed
                     Err(_) => {
@@ -2174,5 +2230,123 @@ mod tests {
             rows.iter().any(|r| r.kind == "turn.completed"),
             "turn.completed must be drained into the audit log immediately"
         );
+    }
+
+    /// Build 1: append_event writes the audit row AND a radar-Q envelope
+    /// (custom channel, stamped with this run's id); replay returns it.
+    #[test]
+    fn append_event_also_writes_a_radar_q_envelope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let b = Bridge::with_store(dir.path().join("a.db").to_string_lossy().into_owned())
+            .expect("bridge with store");
+        let boot_envelopes = b.envelope_count().expect("count");
+        assert_eq!(boot_envelopes, 1, "the core.boot marker is the first envelope");
+
+        b.append_event("test.kind".into(), "hello replay".into())
+            .expect("append");
+        assert_eq!(b.envelope_count().expect("count"), 2);
+
+        let rows = b.replay_envelopes(1).expect("replay");
+        assert_eq!(rows.len(), 1, "since=1: only the appended envelope");
+        let v: serde_json::Value = serde_json::from_str(&rows[0]).expect("envelope json");
+        assert_eq!(v["event_type"], "test.kind");
+        assert_eq!(v["channel"], "custom");
+        assert_eq!(v["sequence"], 2, "the row id is the sequence");
+        assert!(v["run_id"].as_str().unwrap().starts_with("run_"), "run-stamped");
+        for field in ["event_id", "run_id", "timestamp", "visibility", "payload", "terminal"] {
+            assert!(v.get(field).is_some(), "replayed envelope missing {field}");
+        }
+        // since=2 (everything seen) drains nothing new.
+        assert!(b.replay_envelopes(2).expect("replay").is_empty());
+    }
+
+    /// Build 1: the core event drains write envelopes too — a turn's
+    /// receipts land on the radar-Q stream with taxonomy-derived channels.
+    #[test]
+    fn drains_write_envelopes_for_core_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let b = Bridge::with_core(db, data).expect("bridge with core");
+
+        b.send_message("hi".into()).expect("offline turn");
+        b.recent_events(100u32).expect("drain");
+
+        let rows = b.replay_envelopes(0).expect("replay");
+        let parsed: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|r| serde_json::from_str(r).expect("envelope json"))
+            .collect();
+        assert!(
+            parsed.iter().any(|v| v["event_type"] == "turn.started"),
+            "turn.started must reach the envelope stream"
+        );
+        let done = parsed.iter().find(|v| v["event_type"] == "turn.completed");
+        let done = done.expect("turn.completed must reach the envelope stream");
+        assert_eq!(done["terminal"], true, "turn completion is terminal");
+        assert_eq!(done["channel"], "state");
+        assert!(
+            parsed.iter().any(|v| v["channel"] == "narration" || v["channel"] == "activity"),
+            "turn activity (activity/narration channel) must reach the envelope stream"
+        );
+        // Every persisted channel is one of the radar's 14 — no rogue kinds.
+        const CHANNELS: [&str; 14] = [
+            "answer", "status", "activity", "narration", "reasoning_summary", "tool", "audio",
+            "transcript", "media", "source", "usage", "state", "error", "custom",
+        ];
+        for v in &parsed {
+            assert!(
+                CHANNELS.contains(&v["channel"].as_str().unwrap()),
+                "rogue channel: {}",
+                v["channel"]
+            );
+            assert_eq!(v["visibility"], "user_visible");
+        }
+        // Sequences are 1-based and strictly increasing in replay order.
+        let seqs: Vec<u64> = parsed.iter().map(|v| v["sequence"].as_u64().unwrap()).collect();
+        assert_eq!(seqs[0], 1);
+        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "sequences contiguous");
+    }
+
+    /// Build 1: nothing unredacted reaches disk, whatever the caller passed.
+    #[test]
+    fn envelopes_are_redacted_at_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(&dir.path().join("a.db").to_string_lossy()).expect("store");
+        let mut env = RadarEnvelope::custom("probe", "x", "run_1");
+        env.payload = serde_json::json!({
+            "api_key": "sk-untouched-secret",
+            "note": "fine"
+        });
+        let seq = store.append_envelope(&env).expect("append");
+        let rows = store.replay_envelopes(0, 100).expect("replay");
+        let (_, json) = rows.into_iter().find(|(id, _)| *id == seq).expect("row");
+        assert!(json.contains("[REDACTED]"), "key blanked at rest");
+        assert!(!json.contains("sk-untouched-secret"), "secret must not survive");
+        assert!(json.contains("fine"), "non-secret data survives");
+    }
+
+    /// Build 1: the radar-K registry is synced at boot and reports the
+    /// audit's TRUE statuses, including the honest absent rows.
+    #[test]
+    fn capabilities_sync_at_boot_report_true_statuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let b = Bridge::with_store(dir.path().join("a.db").to_string_lossy().into_owned())
+            .expect("bridge with store");
+        let caps = b.capabilities().expect("capabilities");
+        assert!(caps.len() >= 30, "registry shrank? {} entries", caps.len());
+        const VOCAB: [&str; 4] = ["built", "partial", "minimal", "absent"];
+        for c in &caps {
+            assert!(VOCAB.contains(&c.status.as_str()), "{}: bad status {}", c.id, c.status);
+            assert!(c.evidence.starts_with("docs/"), "{}: evidence must cite docs", c.id);
+            if c.status == "built" {
+                assert!(!c.tests.is_empty(), "{}: built without tests", c.id);
+            }
+            if c.status == "absent" {
+                assert!(!c.enabled, "{}: absent but enabled", c.id);
+            }
+        }
+        let absent = caps.iter().find(|c| c.id == "cross-device").expect("cross-device row");
+        assert_eq!(absent.status, "absent", "the gap must be reported, not hidden");
     }
 }

@@ -58,6 +58,9 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
         ListRow("A", AccentSlate, "Approvals", "Live — risky commands ask first (phase 5)", tag = "settings/approvals") {
             onOpen(Screen.ApprovalRules)
         }
+        ListRow("C", AccentSlate, "Capabilities", "The registry the app ships — built, partial, absent", tag = "settings/capabilities") {
+            onOpen(Screen.Capabilities)
+        }
         ListRow("A", AccentSlate, "About and updates", "Version and build info", chipLabel = "v$version", tag = "settings/about") {
             onOpen(Screen.About)
         }
@@ -336,7 +339,7 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
         Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             KitText("${info.name} ${info.version}", TextPrimary, 16, FontWeight.Bold)
             KitText(info.tagline, TextMuted, 13, FontWeight.Medium)
-            KitText("versionCode ${ai.astrid.app.BuildConfig.VERSION_CODE} (phase × 100 + fix)", TextMuted, 12, FontWeight.Medium)
+            KitText("versionCode ${ai.astrid.app.BuildConfig.VERSION_CODE} (minor × 1000 + phase × 10 + fix)", TextMuted, 12, FontWeight.Medium)
             KitText("Core version: ${info.version} (same source as this screen)", TextMuted, 12, FontWeight.Medium)
             KitText("Permission profile: $profile", TextMuted, 12, FontWeight.Medium)
             KitText("Audit log: $events events", TextMuted, 12, FontWeight.Medium)
@@ -375,6 +378,52 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
                     "in app-private storage the moment they happen.",
                 TextMuted, 12, FontWeight.Medium
             )
+        }
+    }
+}
+
+/** 20 — Capabilities (Build 1): the radar-K registry, synced from the core
+ * at boot and persisted in SQLite. The app reports itself: built, partial,
+ * minimal AND absent rows — statuses are docs/audit.md truths, rendered
+ * verbatim, with every built entry naming its proving tests. */
+@Composable
+fun CapabilitiesScreen(bridge: Bridge, onMenu: () -> Unit) {
+    val caps = remember { runCatching { bridge.capabilities() }.getOrDefault(emptyList()) }
+    val envelopes = remember { runCatching { bridge.envelopeCount() }.getOrDefault(0u) }
+
+    ScreenScaffold("Capabilities", AccentSlate, onMenu) {
+        Card {
+            KitText("Capability registry · ${caps.size} entries", TextPrimary, 14, FontWeight.Bold)
+            KitText(
+                "radar-K snapshot, synced from the core at boot; statuses are docs/audit.md truths. " +
+                    "radar-Q envelope stream: $envelopes events persisted.",
+                TextMuted, 12, FontWeight.Medium
+            )
+        }
+        if (caps.isEmpty()) {
+            Card { KitText("Registry unavailable (core not attached).", TextMuted, 13, FontWeight.Medium) }
+        }
+        listOf("built", "partial", "minimal", "absent").forEach { status ->
+            val rows = caps.filter { it.status == status }
+            if (rows.isNotEmpty()) {
+                SectionLabel("${status.uppercase()} · ${rows.size}", AccentSlate)
+                rows.forEach { c ->
+                    ListRow(
+                        letter = c.name.firstOrNull()?.uppercase() ?: "?",
+                        accent = AccentSlate,
+                        title = c.name,
+                        subtitle = "${c.category} · ${c.module}" + if (c.enabled) "" else " · not built",
+                        tag = "capability/${c.id}"
+                    )
+                    Card(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        KitText(c.description, TextMuted, 12, FontWeight.Medium)
+                        if (c.tests.isNotEmpty()) {
+                            KitText("Proven by: ${c.tests.joinToString(", ")}", TextMuted, 11, FontWeight.Medium)
+                        }
+                        KitText(c.evidence, TextMuted, 11, FontWeight.Medium)
+                    }
+                }
+            }
         }
     }
 }
