@@ -39,7 +39,13 @@ import uniffi.astrid_ffi.Bridge
 private fun sseDelta(json: String) =
     "{\"choices\":[{\"index\":0,\"delta\":$json,\"finish_reason\":null}]}"
 
-private fun sseContent(text: String) = sseDelta("{\"content\":\"$text\"}")
+// Build 2 fix: sseContent MUST JSON-escape the payload. The raw
+// interpolation emitted invalid JSON for any text containing quotes or
+// braces — the fenced-JSON tool block of the text-protocol fake produced
+// unparseable SSE lines, the pump skipped every one and the turn ended
+// with model_calls=1 and no tool narration (masked for months by the fake
+// never starting). org.json's quote() escapes quotes AND newlines.
+private fun sseContent(text: String) = sseDelta("{\"content\":${org.json.JSONObject.quote(text)}}")
 
 private fun sseFinish(reason: String) =
     "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$reason\"}]}"
@@ -334,7 +340,7 @@ class TurnStreamTest {
                 "the protocol pick must be narrated, drained: ${stream.take(1800)}",
                 stream.contains("text tool protocol"),
             )
-            assertTrue("the command output must stream back", stream.contains("marker-42"))
+            assertTrue("the command output must stream back, drained: ${stream.take(2200)}", stream.contains("marker-42"))
             assertTrue(reply.reply.isNotEmpty())
             val state = TurnStreamState()
             var seq = 0L
@@ -402,7 +408,13 @@ class TurnStreamTest {
             compose.onNodeWithTag("chat/input").performTextInput("run it")
             compose.onNodeWithTag("chat/send").performClick()
             // The popup AND the status line both appear while waiting.
-            compose.waitUntil(30_000) { tagExists("approval/approve") }
+            try {
+                compose.waitUntil(30_000) { tagExists("approval/approve") }
+            } catch (e: Throwable) {
+                println("APPROVAL-REQ: " + runCatching { AstridBridge.bridge.approvalRequest() })
+                println("APPROVAL-DRAIN: " + drainAll(AstridBridge.bridge).take(2600))
+                throw e
+            }
             compose.onNodeWithTag("approval/approve").assertIsDisplayed()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText("Waiting for your approval").fetchSemanticsNodes().isNotEmpty()

@@ -393,6 +393,11 @@ pub struct Bridge {
     /// holds it for the whole turn, approval waits included — a locking read
     /// would never see the pending request and the popup would never show).
     approvals: Mutex<Option<Arc<astrid_tui::ApprovalBridge>>>,
+    /// Cached sandbox folder (Build 2): the approval popup's 400 ms poll
+    /// calls sandbox_dir() DURING a turn — with_core_ref would park on the
+    /// core mutex the turn holds until the turn ends, but the turn waits
+    /// for that very popup (the approvalWait deadlock). Set at attach.
+    sandbox_str: Mutex<String>,
     /// The pending direct-shell approval: (approval_id, command, why).
     pending_shell: Mutex<Option<(String, String, String)>>,
     /// 0.1.6.2: the live stream ring (set at construction, filled by the
@@ -634,6 +639,7 @@ impl Bridge {
             store: None,
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
@@ -661,6 +667,7 @@ impl Bridge {
             store: Some(Arc::new(store)),
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
@@ -700,6 +707,7 @@ impl Bridge {
             store: Some(Arc::new(store)),
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
@@ -1087,8 +1095,12 @@ impl Bridge {
 
     /// The agent sandbox folder shell commands are confined to.
     pub fn sandbox_dir(&self) -> String {
-        self.with_core_ref(|core| core.sandbox.display().to_string())
-            .unwrap_or_default()
+        // Lock-free (Build 2): a poll during a turn must never park on the
+        // core mutex the turn holds — the turn waits for this very popup.
+        self.sandbox_str
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// True while the core's turn loop waits on an approval decision
@@ -1804,6 +1816,10 @@ impl Bridge {
     }
 
     fn attach_core_with_timeout(&self, data_dir: PathBuf, first_token_timeout_secs: u64) -> Result<(), BridgeError> {
+        // Cache the sandbox BEFORE anything can park the poll on the core
+        // mutex (see the sandbox_str field note — the approvalWait deadlock).
+        *self.sandbox_str.lock().unwrap_or_else(|e| e.into_inner()) =
+            data_dir.join("agent-sandbox").display().to_string();
         map_io(std::fs::create_dir_all(&data_dir))?;
 
         let mut cfg = AstridConfig::default();

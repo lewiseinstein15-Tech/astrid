@@ -130,7 +130,7 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
         scope.launch {
             testing = id
             reports = reports + (id to runCatching {
-                withContext(Dispatchers.IO) { bridge.netSelfTest(id) }
+                withContext(Dispatchers.IO) { bridge.netSelftest(id) }
             }.getOrElse { e ->
                 NetSelfTestReport(
                     id,
@@ -219,20 +219,20 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
             )
             if (rung.id != "offline") {
                 rungHealth[rung.id]?.let { h ->
-                    if (h.consecutiveFailures > 0 || h.cooldownSecs > 0) {
+                    if (h.consecutiveFailures > 0u || h.cooldownSecs > 0uL) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Dot(if (h.cooldownSecs > 0) Danger else AccentOrange)
+                            Dot(if (h.cooldownSecs > 0uL) Danger else AccentOrange)
                             Spacer(Modifier.size(8.dp))
                             KitText(
                                 buildString {
                                     append("health: ${h.consecutiveFailures} failure(s)")
-                                    if (h.cooldownSecs > 0) append(" · cooldown ${h.cooldownSecs}s")
+                                    if (h.cooldownSecs > 0uL) append(" · cooldown ${h.cooldownSecs}s")
                                     h.lastError?.let { append(" · last: ${it.take(80)}") }
                                 },
-                                if (h.cooldownSecs > 0) Danger else AccentOrange,
+                                if (h.cooldownSecs > 0uL) Danger else AccentOrange,
                                 11,
                                 FontWeight.Medium
                             )
