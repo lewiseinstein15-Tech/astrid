@@ -1834,7 +1834,13 @@ impl Bridge {
                                 model: (!pcfg.model.is_empty()).then_some(pcfg.model.clone()),
                                 key_ref: (!pcfg.api_key.is_empty())
                                     .then(|| "ASTRID_PROVIDER_KEY".to_string()),
-                                protocol: None,
+                                // Build 2 fix: the configured tool protocol
+                                // MUST survive the rebuild — it was
+                                // hardcoded None here, so set_provider_
+                                // protocol's "text" never reached the rung
+                                // (the rung served native and the session
+                                // narrated the wrong pick).
+                                protocol: pcfg.protocol.clone(),
                             },
                         )]
                         .into_iter()

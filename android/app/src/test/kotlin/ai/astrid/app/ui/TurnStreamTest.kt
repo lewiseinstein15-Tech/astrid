@@ -390,8 +390,12 @@ class TurnStreamTest {
 
     @Test
     fun approvalWaitShowsThePopupAndTheStatusLine() {
+        // The command must be RISKY: the shell classifier auto-approves
+        // read-only commands (echo, ls — see ApprovalFlowTest) and no popup
+        // would ever appear. This premise was masked for months by the fake
+        // never starting; with the fake fixed the classifier rules apply.
         val server = MultiReplyFake(startFakeBare(), mapOf(
-            1 to nativeToolCallSse("echo approval-demo"),
+            1 to nativeToolCallSse("rm -rf approval-demo"),
         ))
         try {
             configureRung(AstridBridge.bridge, server.port, null)
@@ -410,6 +414,16 @@ class TurnStreamTest {
                 compose.onAllNodesWithText("approved and ran").fetchSemanticsNodes().isNotEmpty()
             }
         } finally {
+            // Never leave a pending approval wedging the shared bridge: an
+            // unresolved turn holds the core mutex up to the 120 s Bridge
+            // approval timeout and blocks every later send (the streamingUi
+            // timeout cascade).
+            derivePendingApproval(AstridBridge.bridge)?.let { p ->
+                runCatching {
+                    if (p.kind == "shell") AstridBridge.bridge.resolveShell(p.approvalId, false)
+                    else AstridBridge.bridge.resolveApproval(false)
+                }
+            }
             server.stop()
         }
     }
