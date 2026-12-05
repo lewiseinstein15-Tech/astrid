@@ -30,6 +30,7 @@
 - **FFI/UI**: agents, skills, plugins, MCP report, memories, rung health and the permission profile read from caches instead of the core mutex; core attach, `setProvider` and approval resolution run off the Android main thread, with a boot/retry screen instead of a frozen first frame.
 - **Honesty**: `TurnOutcome::AwaitingApproval` removed (approvals surface as `ApprovalRequested`); the hook catalog is 9 wired events (`PreCompact` removed) and the docs now match.
 - **TUI**: `/mcp` and `/plugins` findings are single-line (the rail wrapped `\n` into "livedemo").
+- **Android build**: `AppRoot` imports `androidx.compose.material3` but the module was absent from the dependency list; the debug APK now compiles.
 - Tests: full Rust workspace green.
 
 ## 0.2.2 (versionCode 2020) — Build 2: streaming core + providers

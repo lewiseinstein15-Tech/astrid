@@ -87,6 +87,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
     // Real scheduling: the Scheduler screen mirrors its rows in WorkManager.
     implementation(libs.androidx.work.runtime)
     implementation(libs.jna) {
