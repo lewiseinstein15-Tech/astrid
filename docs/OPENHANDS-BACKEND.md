@@ -32,6 +32,7 @@ backend = "openhands"
 
 [openhands]
 base_url = "http://127.0.0.1:3000"
+# Optional — only needed when the server sets OH_SESSION_API_KEYS_0.
 # ENV VAR NAMES, never the values:
 session_api_key_env = "OPENHANDS_SESSION_API_KEY"
 llm_api_key_env = "LLM_API_KEY"
@@ -58,10 +59,12 @@ args = ["examples/demo-mcp-server.py"]
 
 Keys are resolved per call: the env var wins when set and non-empty, then the
 key file. A configured file that cannot be read is an error (a typo must not
-look like "no key"). `openhands.session_api_key_env` names the agent-server
-session key (`X-Session-API-Key`); `llm_api_key_env` names the LLM key sent to
-the server. Neither is accepted inline in `config.toml` — only a name or a
-path.
+look like "no key"). A **missing session key is not an error**: the
+`X-Session-API-Key` header is simply not sent, which is what an agent server
+started without `OH_SESSION_API_KEYS_0` expects. `openhands.session_api_key_env`
+names the agent-server session key; `llm_api_key_env` names the LLM key sent to
+the server — they are different things. Neither is accepted inline in
+`config.toml` — only a name or a path.
 
 Skills are read client-side: the frontmatter `name` (or the directory name)
 plus the body are sent as `{name, content, source, is_agentskills_format}`.
@@ -70,16 +73,35 @@ are sent as `[{source}]`.
 
 ## Running a server
 
+The agent server starts without API authentication, so a local server needs no
+session key at all:
+
 ```bash
-SESSION_API_KEY=... openhands-agent-server --port 3000
-export OPENHANDS_SESSION_API_KEY=...
-export LLM_API_KEY=...
+python -m openhands.agent_server --host 0.0.0.0 --port 3000
+```
+
+To require a key (do this before exposing the server to another host), export
+one or more `OH_SESSION_API_KEYS_<n>` values. The key is the string you chose
+here — clients send it as `X-Session-API-Key`; it is not an LLM key:
+
+```bash
+export OH_SESSION_API_KEYS_0="$(openssl rand -hex 32)"
+export OH_SECRET_KEY="$(openssl rand -hex 32)"   # encrypts stored secrets; keep stable
+python -m openhands.agent_server --host 0.0.0.0 --port 3000
+```
+
+For the TUI, export the names the config points at:
+
+```bash
+export OPENHANDS_SESSION_API_KEY="$OH_SESSION_API_KEYS_0"
+export LLM_API_KEY=...            # the model key the server uses for turns
 astrid
 ```
 
-`astrid doctor` probes `GET /server_info` with the session key and reports the
-server version, or the missing env var. `/providers`, `/tools`, `/skills`,
-`/mcp` and `/plugins` say that OpenHands owns those surfaces.
+`astrid doctor` probes `GET /server_info` with the session key when one is
+configured and reports the server version, or a missing env var. `/providers`,
+`/tools`, `/skills`, `/mcp` and `/plugins` say that OpenHands owns those
+surfaces.
 
 ## Android (Settings → Backend)
 
@@ -94,8 +116,10 @@ and stores the keys in app-private files with mode `0600`:
 
 Saving rebuilds the core, so the switch applies without a relaunch. Point
 `base_url` at the machine running the agent server (its LAN address or a
-tunnel) — `127.0.0.1` is the phone itself. Empty key fields keep the stored
-keys, so re-saving after editing the URL does not require retyping them.
+tunnel) — `127.0.0.1` is the phone itself. Leave the session key empty when the
+server runs without `OH_SESSION_API_KEYS_0`; the app then sends no
+`X-Session-API-Key` header. Empty key fields keep the stored keys, so re-saving
+after editing the URL does not require retyping them.
 
 Without the UI (debug build, adb):
 

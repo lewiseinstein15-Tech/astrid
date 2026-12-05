@@ -167,21 +167,21 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
                 )
                 if (current.kind == "openhands") {
                     KitText("${current.baseUrl} · ${current.model}", TextMuted, 12, FontWeight.Medium)
+                    KitText(
+                        "session key: ${if (current.hasSessionKey) "stored" else "not set (server auth off)"} · " +
+                            "LLM key: ${if (current.hasLlmKey) "stored" else "not set"}",
+                        TextMuted,
+                        12,
+                        FontWeight.Medium
+                    )
                 }
-                KitText(
-                    "session key: ${if (current.hasSessionKey) "stored" else "missing"} · " +
-                        "LLM key: ${if (current.hasLlmKey) "stored" else "missing"}",
-                    if (current.hasSessionKey) AccentGreen else AccentOrange,
-                    12,
-                    FontWeight.Medium
-                )
             }
         }
 
         SectionLabel("OPENHANDS AGENT SERVER", AccentSlate)
         FormField("Base URL (the server's LAN address)", baseUrl, tag = "backend/url") { baseUrl = it }
         FormField("Model ID", model, tag = "backend/model") { model = it }
-        FormField("Session key (X-Session-API-Key)", sessionKey, tag = "backend/session-key", secret = true) { sessionKey = it }
+        FormField("Session key (only if the server sets OH_SESSION_API_KEYS_0)", sessionKey, tag = "backend/session-key", secret = true) { sessionKey = it }
         FormField(
             "LLM API key (optional; empty keeps the stored key)",
             llmKey,
@@ -208,6 +208,7 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
         Card {
             KitText(
                 "The server must be reachable from the phone (same Wi-Fi or a tunnel). " +
+                    "A session key is only needed when the server sets OH_SESSION_API_KEYS_0. " +
                     "Keys are stored in app-private files with mode 0600 — never in config.toml, " +
                     "never in the environment.",
                 TextMuted,

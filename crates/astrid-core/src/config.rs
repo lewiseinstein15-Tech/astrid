@@ -461,27 +461,13 @@ impl AstridConfig {
                     "agent.backend = \"openhands\" requires openhands.model".to_string(),
                 ));
             }
-            for (field, value, file) in [
-                (
-                    "session_api_key_env",
-                    &self.openhands.session_api_key_env,
-                    &self.openhands.session_api_key_file,
-                ),
-                (
-                    "llm_api_key_env",
-                    &self.openhands.llm_api_key_env,
-                    &self.openhands.llm_api_key_file,
-                ),
+            for (field, value) in [
+                ("session_api_key_env", &self.openhands.session_api_key_env),
+                ("llm_api_key_env", &self.openhands.llm_api_key_env),
             ] {
                 if value.trim().is_empty() {
-                    // A key file is a complete source; an empty env name is
-                    // only an error when there is no file to fall back to.
-                    if file.is_none() && field == "session_api_key_env" {
-                        return Err(Error::Config(
-                            "openhands needs session_api_key_env or session_api_key_file"
-                                .to_string(),
-                        ));
-                    }
+                    // No source at all is legal: an agent server started
+                    // without OH_SESSION_API_KEYS_0 needs no key.
                     continue;
                 }
                 let mut cs = value.chars();

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.4 (versionCode 2040) — optional session key
+
+- **OpenHands without a key**: an agent server started without
+  `OH_SESSION_API_KEYS_0` accepts unauthenticated calls, so the session key is
+  now optional end to end — config validation, the REST client (the header is
+  omitted, never sent empty) and Settings → Backend. Switching with empty key
+  fields succeeds; a key is still written to a `0600` file when one is given,
+  and a server that does require one answers 401 with its own message.
+- **Settings → Backend** says when a key is needed, and the current-runtime
+  card no longer reports a missing key as a fault.
+
 ## 0.2.3 (versionCode 2030) — OpenHands backend
 
 - **Backend switch**: `[agent] backend = "openhands"` replaces the native turn

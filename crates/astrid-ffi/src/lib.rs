@@ -964,12 +964,6 @@ impl Bridge {
                 if !llm_key.trim().is_empty() {
                     write_key_file(&llm_file, llm_key.trim())?;
                 }
-                if !secret_available(&cfg.openhands.session_api_key_env, Some(&session_file)) {
-                    return Err(BridgeError::Config {
-                        msg: "a session key is required (X-Session-API-Key for the agent server)"
-                            .into(),
-                    });
-                }
                 cfg.agent.backend = AgentBackend::Openhands;
                 cfg.openhands.base_url = base.to_string();
                 cfg.openhands.model = model.to_string();
@@ -2341,16 +2335,20 @@ mod tests {
         .unwrap();
         assert_eq!(b.backend_info().unwrap().kind, "native");
 
-        // OpenHands without a session key is rejected before anything is saved.
-        let err = b.configure_backend(
-            "openhands".into(),
-            "http://127.0.0.1:9".into(),
-            "test/model".into(),
-            String::new(),
-            String::new(),
-        );
-        assert!(err.is_err());
-        assert_eq!(b.backend_info().unwrap().kind, "native");
+        // A default agent server runs without auth: switching with empty key
+        // fields must succeed and store no session key.
+        let info = b
+            .configure_backend(
+                "openhands".into(),
+                "http://127.0.0.1:9".into(),
+                "test/model".into(),
+                String::new(),
+                String::new(),
+            )
+            .unwrap();
+        assert_eq!(info.kind, "openhands");
+        assert!(!info.has_session_key);
+        assert!(!dir.path().join("secrets/openhands-session.key").exists());
 
         let info = b
             .configure_backend(

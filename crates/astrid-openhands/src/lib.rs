@@ -71,7 +71,7 @@ pub fn resolve_secret(
 pub struct OpenHandsClient {
     cfg: OpenHandsConfig,
     http: reqwest::Client,
-    session_key: String,
+    session_key: Option<String>,
     conversation_id: Option<String>,
     seen: HashSet<String>,
     responses: HashSet<String>,
@@ -79,14 +79,11 @@ pub struct OpenHandsClient {
 
 impl OpenHandsClient {
     pub fn new(cfg: OpenHandsConfig) -> Result<Self> {
+        // Optional: an agent server started without OH_SESSION_API_KEYS_0
+        // accepts unauthenticated calls, and the header must then be absent
+        // (an empty value is not the same as no key).
         let session_key =
-            resolve_secret(&cfg.session_api_key_env, cfg.session_api_key_file.as_deref(), "session")?
-                .ok_or_else(|| {
-                    Error::Config(format!(
-                        "openhands: session key is not set — export `{}` or set openhands.session_api_key_file",
-                        cfg.session_api_key_env
-                    ))
-                })?;
+            resolve_secret(&cfg.session_api_key_env, cfg.session_api_key_file.as_deref(), "session")?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
@@ -101,7 +98,8 @@ impl OpenHandsClient {
         })
     }
 
-    /// `GET /server_info`: version + usable tools. Also proves the session key.
+    /// `GET /server_info`: version + usable tools. Also proves the session
+    /// key when the server requires one.
     pub async fn server_info(&self) -> Result<Value> {
         self.request(Method::GET, "/server_info", None).await
     }
@@ -118,8 +116,10 @@ impl OpenHandsClient {
         let mut req = self
             .http
             .request(method, self.url(path))
-            .header("X-Session-API-Key", &self.session_key)
             .header("Accept", "application/json");
+        if let Some(key) = &self.session_key {
+            req = req.header("X-Session-API-Key", key);
+        }
         if let Some(body) = body {
             req = req.json(&body);
         }
@@ -560,6 +560,19 @@ fn split_frontmatter(raw: &str) -> (Option<String>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_builds_without_a_session_key() {
+        // A default agent server has auth off; no key must not be an error.
+        let cfg = OpenHandsConfig {
+            session_api_key_env: "ASTRID_TEST_SESSION_KEY_UNSET".to_string(),
+            session_api_key_file: None,
+            ..OpenHandsConfig::default()
+        };
+        std::env::remove_var("ASTRID_TEST_SESSION_KEY_UNSET");
+        let client = OpenHandsClient::new(cfg).expect("no session key is legal");
+        assert!(client.session_key.is_none());
+    }
 
     #[test]
     fn maps_assistant_message_to_delta() {
