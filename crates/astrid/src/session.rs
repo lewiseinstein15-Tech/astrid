@@ -143,7 +143,7 @@ impl Session {
         let mut mcp_clients = Vec::new();
         let mut mcp_report = Vec::new();
         if openhands_mode {
-            mcp_report.push("managed by OpenHands (agent.mcp_config)".to_string());
+            mcp_report.push("OpenHands (agent.mcp_config)".to_string());
         } else if cfg.mcp.enabled {
             for server_cfg in &cfg.mcp.servers {
                 let name = &server_cfg.name;

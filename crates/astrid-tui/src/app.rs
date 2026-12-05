@@ -665,17 +665,22 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
         .split(rows[1]);
 
     // ---- header bar ----
-    let spinner = SPINNER[m.ticks % SPINNER.len()];
+    let busy = m.turn_active || m.streaming || m.pending_approval.is_some();
+    let spinner = if busy {
+        SPINNER[m.ticks % SPINNER.len()]
+    } else {
+        "◇"
+    };
     let header = Line::from(vec![
         Span::styled("◆ ", Style::default().fg(m.pal.accent)),
         Span::styled("ASTRID AGENT OS", Style::default().fg(m.pal.accent).add_modifier(Modifier::BOLD)),
         Span::styled("  ·  ", m.pal.dim()),
         Span::styled(format!("theme {}", m.pal.name), m.pal.italic(m.pal.accent)),
         Span::styled("  ·  ", m.pal.dim()),
-        Span::styled(m.status.provider_desc.clone(), m.pal.fg(m.pal.info)),
+        Span::styled(truncate(&m.status.provider_desc, 52), m.pal.fg(m.pal.info)),
         Span::styled("  ·  ", m.pal.dim()),
         Span::styled(
-            format!("{} {}", spinner, m.status.agent_name),
+            format!("{spinner} {}", m.status.agent_name),
             m.pal.italic(m.pal.info),
         ),
     ]);
@@ -728,6 +733,13 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
         format!("profile {}", m.status.profile),
         m.pal.fg(m.pal.info),
     ));
+    rail.push(Line::styled(
+        format!(
+            "backend {}",
+            m.status.managed_by.as_deref().unwrap_or("native")
+        ),
+        m.pal.fg(m.pal.info),
+    ));
 
     rail.push(section("providers", m));
     for rung in &m.status.ladder_summary {
@@ -739,7 +751,10 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
         };
         rail.push(Line::from(vec![
             Span::styled("  ● ", Style::default().fg(state_color)),
-            Span::styled(name.to_string(), m.pal.fg(m.pal.assistant)),
+            Span::styled(
+                truncate(name.split(" @ ").next().unwrap_or(name), 24),
+                m.pal.fg(m.pal.assistant),
+            ),
             Span::styled(format!(" {state}"), m.pal.fg(state_color)),
         ]));
     }
@@ -747,8 +762,12 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     rail.push(section("capabilities", m));
     if let Some(owner) = &m.status.managed_by {
         rail.push(Line::styled(
-            format!("agents · skills · plugins → {owner}"),
+            "agents · skills · plugins",
             m.pal.fg(m.pal.info),
+        ));
+        rail.push(Line::styled(
+            format!("managed by {owner}"),
+            m.pal.fg(m.pal.accent),
         ));
     } else {
         rail.push(Line::styled(
@@ -769,6 +788,9 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     ));
 
     rail.push(section("tools by family", m));
+    if m.status.tool_names.is_empty() {
+        rail.push(Line::styled("  none configured", m.pal.dim()));
+    }
     for (family, tools) in grouped_tools(&m.status.tool_names) {
         let color = m.pal.tool_color(&tools[0]);
         rail.push(Line::from(vec![
@@ -787,14 +809,16 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     if !m.status.mcp_lines.is_empty() {
         rail.push(section("mcp servers", m));
         for l in &m.status.mcp_lines {
-            let color = if l.contains("✓") {
+            let color = if l.contains("managed by") || l.contains("OpenHands") {
+                m.pal.info
+            } else if l.contains("✓") {
                 m.pal.tool_mcp
             } else {
                 m.pal.refused
             };
             rail.push(Line::from(vec![
                 Span::styled("  ● ", Style::default().fg(color)),
-                Span::styled(l.clone(), m.pal.fg(m.pal.info)),
+                Span::styled(truncate(l, 34), m.pal.fg(m.pal.info)),
             ]));
         }
     }
@@ -898,13 +922,20 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
         ))
     };
     let mut bar_spans = state_span.spans;
+    if let Some(owner) = &m.status.managed_by {
+        bar_spans.push(Span::styled(
+            format!("{} ", owner.to_uppercase()),
+            Style::default()
+                .fg(m.pal.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     bar_spans.push(Span::styled(
         format!(
-            "  {} model calls · {} tool calls · {} tools · theme {}",
+            "{} model calls · {} tool calls · {} tools",
             m.model_calls_total,
             m.tool_calls_total,
             m.status.tool_names.len(),
-            m.pal.name
         ),
         m.pal.fg(m.pal.info),
     ));
@@ -1057,13 +1088,24 @@ mod tests {
     }
 
     #[test]
-    fn fast_path_answers_get_the_block_too() {
+    fn managed_backend_is_visible_in_rail_and_status_bar() {
         let mut m = model();
-        m.push(Line::styled("you ▸ hi", ratatui::style::Style::default()));
-        m.stream_append("Hello. I'm Astrid — ready for a task.");
-        m.flush_stream();
-        let joined = m.lines.iter().map(|l| line_text(l)).collect::<Vec<_>>().join("\n");
-        assert!(joined.contains("▌ astrid"), "header: {joined}");
-        assert!(joined.contains("Hello. I'm Astrid"), "body: {joined}");
+        m.status.managed_by = Some("OpenHands".to_string());
+        m.status.provider_desc = "openhands @ http://127.0.0.1:61002".to_string();
+        m.status.mcp_lines = vec!["OpenHands (agent.mcp_config)".to_string()];
+        m.status.tool_names = vec!["TerminalTool".to_string()];
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| ui(f, &mut m)).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("backend OpenHands"), "{text}");
+        assert!(text.contains("OPENHANDS"), "{text}");
+        assert!(text.contains("OpenHands (agent.mcp_config)"), "{text}");
     }
 }

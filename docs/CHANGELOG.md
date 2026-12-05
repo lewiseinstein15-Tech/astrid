@@ -17,6 +17,9 @@
   OpenHands owns those surfaces, and the TUI rail says so.
 - **Doctor**: `astrid doctor` probes `GET /server_info` with the session key in
   OpenHands mode and reports a missing env var instead of a native MCP check.
+- **TUI**: the rail names the backend and splits `agents · skills · plugins` /
+  `managed by OpenHands`; the status bar carries an `OPENHANDS` badge, the
+  header spinner rests when idle, and long provider/MCP lines are truncated.
 - Tests: `astrid-openhands` mock-server integration (create → send → poll →
   map); full workspace green.
 
