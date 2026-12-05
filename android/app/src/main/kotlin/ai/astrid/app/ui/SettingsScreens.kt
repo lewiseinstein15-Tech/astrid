@@ -52,8 +52,24 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
     val version = remember { bridge.appInfo().version }
     val profile = remember { runCatching { bridge.permissionsProfile() }.getOrDefault("unknown") }
     val provider = remember { runCatching { bridge.provider() }.getOrNull() }
+    val backend = remember { runCatching { bridge.backendInfo() }.getOrNull() }
 
     ScreenScaffold("Settings", AccentSlate, onMenu) {
+        SectionLabel("AGENT RUNTIME", AccentSlate)
+        val openhands = backend?.kind == "openhands"
+        ListRow(
+            letter = if (openhands) "O" else "N",
+            accent = AccentSlate,
+            title = if (openhands) "OpenHands agent server" else "Native agent",
+            subtitle = if (openhands) {
+                "${backend.baseUrl} · ${backend.model}"
+            } else {
+                "built-in ladder, tools, skills and plugins"
+            },
+            chipLabel = backend?.kind ?: "unknown",
+            tag = "settings/backend",
+            onClick = { onOpen(Screen.Backend) }
+        )
         SectionLabel("GENERAL", AccentSlate)
         ListRow("A", AccentSlate, "Approvals", "Live — risky commands ask first (phase 5)", tag = "settings/approvals") {
             onOpen(Screen.ApprovalRules)
@@ -88,6 +104,116 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
         )
         FilledButton("Add custom provider", AccentSlate, tag = "settings/add-provider") {
             onOpen(Screen.Providers)
+        }
+    }
+}
+
+/** 16b — Backend: switch between the native agent and an OpenHands agent
+ * server. Keys are written to app-private files (0600) and the core is
+ * rebuilt, so the choice applies without a relaunch. */
+@Composable
+fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
+    var info by remember { mutableStateOf(runCatching { bridge.backendInfo() }.getOrNull()) }
+    var baseUrl by remember { mutableStateOf(info?.baseUrl.orEmpty()) }
+    var model by remember { mutableStateOf(info?.model.orEmpty()) }
+    var sessionKey by remember { mutableStateOf("") }
+    var llmKey by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun save(target: String) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            result = null
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    bridge.configureBackend(
+                        kind = target,
+                        baseUrl = baseUrl.trim(),
+                        model = model.trim(),
+                        sessionKey = sessionKey,
+                        llmKey = llmKey,
+                    )
+                }
+            }
+            saved.onSuccess {
+                info = it
+                baseUrl = it.baseUrl
+                model = it.model
+                sessionKey = ""
+                llmKey = ""
+                result = if (it.kind == "openhands") {
+                    "Saved — the core restarted on OpenHands at ${it.baseUrl}."
+                } else {
+                    "Saved — the core restarted on the native agent."
+                }
+                runCatching { bridge.appendEvent("backend.saved", it.kind) }
+            }.onFailure { e ->
+                result = "Save failed: ${e.message}"
+            }
+            busy = false
+        }
+    }
+
+    ScreenScaffold("Backend", AccentSlate, onMenu) {
+        SectionLabel("CURRENT RUNTIME", AccentSlate)
+        info?.let { current ->
+            Card {
+                KitText(
+                    if (current.kind == "openhands") "OpenHands agent server" else "Native agent",
+                    TextPrimary, 14, FontWeight.Bold
+                )
+                if (current.kind == "openhands") {
+                    KitText("${current.baseUrl} · ${current.model}", TextMuted, 12, FontWeight.Medium)
+                }
+                KitText(
+                    "session key: ${if (current.hasSessionKey) "stored" else "missing"} · " +
+                        "LLM key: ${if (current.hasLlmKey) "stored" else "missing"}",
+                    if (current.hasSessionKey) AccentGreen else AccentOrange,
+                    12,
+                    FontWeight.Medium
+                )
+            }
+        }
+
+        SectionLabel("OPENHANDS AGENT SERVER", AccentSlate)
+        FormField("Base URL (the server's LAN address)", baseUrl, tag = "backend/url") { baseUrl = it }
+        FormField("Model ID", model, tag = "backend/model") { model = it }
+        FormField("Session key (X-Session-API-Key)", sessionKey, tag = "backend/session-key", secret = true) { sessionKey = it }
+        FormField(
+            "LLM API key (optional; empty keeps the stored key)",
+            llmKey,
+            tag = "backend/llm-key",
+            secret = true
+        ) { llmKey = it }
+        FilledButton(
+            if (busy) "Restarting the core…" else "Use OpenHands",
+            AccentOrange,
+            tag = "backend/openhands"
+        ) { save("openhands") }
+        result?.let {
+            Card {
+                KitText(
+                    it,
+                    if (it.startsWith("Save failed")) Danger else AccentGreen,
+                    13,
+                    FontWeight.Bold
+                )
+            }
+        }
+        FilledButton("Use the native agent", AccentSlate, tag = "backend/native") { save("native") }
+
+        Card {
+            KitText(
+                "The server must be reachable from the phone (same Wi-Fi or a tunnel). " +
+                    "Keys are stored in app-private files with mode 0600 — never in config.toml, " +
+                    "never in the environment.",
+                TextMuted,
+                12,
+                FontWeight.Medium
+            )
         }
     }
 }

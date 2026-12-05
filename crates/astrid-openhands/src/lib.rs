@@ -6,8 +6,8 @@
 //! plugins; Astrid only sends a message, polls the event log, and maps
 //! OpenHands events onto the TUI's event taxonomy.
 //!
-//! Secrets are read from environment variables named in the config. The
-//! session key is never stored in `config.toml`.
+//! Secrets come from environment variables named in the config, or from key
+//! files (env wins). The session key is never stored in `config.toml`.
 
 use astrid_core::{
     now_iso, redact_args, Error, Event, OpenHandsConfig, Receipt, ReceiptStatus, Result, Risk,
@@ -33,6 +33,41 @@ pub struct OpenHandsTurn {
     pub events_seen: usize,
 }
 
+/// Read a secret from the named env var, else from a key file. Returns
+/// `Ok(None)` when neither source is configured. A configured file that
+/// cannot be read is an error: falling back silently would hide a typo.
+pub fn resolve_secret(
+    env_name: &str,
+    file: Option<&Path>,
+    what: &str,
+) -> Result<Option<String>> {
+    if !env_name.trim().is_empty() {
+        if let Ok(value) = std::env::var(env_name) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Ok(Some(value.to_string()));
+            }
+        }
+    }
+    let Some(path) = file else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        Error::Config(format!(
+            "openhands: read {what} key file {}: {e}",
+            path.display()
+        ))
+    })?;
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(Error::Config(format!(
+            "openhands: {what} key file {} is empty",
+            path.display()
+        )));
+    }
+    Ok(Some(value.to_string()))
+}
+
 pub struct OpenHandsClient {
     cfg: OpenHandsConfig,
     http: reqwest::Client,
@@ -44,12 +79,14 @@ pub struct OpenHandsClient {
 
 impl OpenHandsClient {
     pub fn new(cfg: OpenHandsConfig) -> Result<Self> {
-        let session_key = std::env::var(&cfg.session_api_key_env).map_err(|_| {
-            Error::Config(format!(
-                "openhands: env `{}` is not set (agent-server session key)",
-                cfg.session_api_key_env
-            ))
-        })?;
+        let session_key =
+            resolve_secret(&cfg.session_api_key_env, cfg.session_api_key_file.as_deref(), "session")?
+                .ok_or_else(|| {
+                    Error::Config(format!(
+                        "openhands: session key is not set — export `{}` or set openhands.session_api_key_file",
+                        cfg.session_api_key_env
+                    ))
+                })?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
@@ -115,7 +152,11 @@ impl OpenHandsClient {
         if let Some(id) = &self.conversation_id {
             return Ok(id.clone());
         }
-        let llm_key = std::env::var(&self.cfg.llm_api_key_env).ok();
+        let llm_key = resolve_secret(
+            &self.cfg.llm_api_key_env,
+            self.cfg.llm_api_key_file.as_deref(),
+            "LLM",
+        )?;
         let mut llm = json!({ "model": self.cfg.model });
         if let Some(key) = llm_key {
             llm["api_key"] = json!(key);
@@ -620,5 +661,41 @@ mod tests {
     fn missing_skill_is_an_error() {
         let missing = std::env::temp_dir().join("astrid-oh-no-such-skill");
         assert!(load_skills(&[missing]).is_err());
+    }
+
+    fn key_file(name: &str, body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrid-oh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn secret_from_file_is_trimmed() {
+        std::env::remove_var("ASTRID_TEST_UNSET_KEY");
+        let path = key_file("trim", "  sk-file-secret\n");
+        let got = resolve_secret("ASTRID_TEST_UNSET_KEY", Some(&path), "session").unwrap();
+        assert_eq!(got.as_deref(), Some("sk-file-secret"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn empty_or_missing_key_file_is_an_error() {
+        std::env::remove_var("ASTRID_TEST_UNSET_KEY");
+        let empty = key_file("empty", " \n");
+        assert!(resolve_secret("ASTRID_TEST_UNSET_KEY", Some(&empty), "session").is_err());
+        std::fs::remove_dir_all(empty.parent().unwrap()).unwrap();
+
+        let missing = std::env::temp_dir().join("astrid-oh-no-such-key");
+        assert!(resolve_secret("ASTRID_TEST_UNSET_KEY", Some(&missing), "session").is_err());
+    }
+
+    #[test]
+    fn no_secret_source_returns_none() {
+        std::env::remove_var("ASTRID_TEST_UNSET_KEY");
+        assert!(resolve_secret("ASTRID_TEST_UNSET_KEY", None, "session")
+            .unwrap()
+            .is_none());
     }
 }

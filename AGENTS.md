@@ -6,8 +6,22 @@
   (`send_with_files_ingests_links_and_dedupes`, ~3 min); skip it with
   `cargo test -p astrid-ffi --lib -- --skip send_with_files_ingests_links_and_dedupes`.
 - Single crate: `cargo test -p astrid-tools` (fast, hermetic).
-- Android: `cd android && ./gradlew testDebugUnitTest` — needs an Android SDK,
-  which this container does not have. Kotlin changes are reviewed manually here.
+- Android: `cd android && ./gradlew testDebugUnitTest` with
+  `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ANDROID_HOME=/opt/android-sdk`.
+  Robolectric loads the host cdylib through JNA: copy
+  `target/release/libastrid_ffi.so` to `android/app/src/test/natives/` first.
+- Native lib + bindings: the release profile sets `strip = true`, which also
+  strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:
+  `CARGO_PROFILE_RELEASE_STRIP=false cargo build -p astrid-ffi --release`,
+  then `cargo run -p astrid-ffi --bin uniffi-bindgen -- generate --library
+  target/release/libastrid_ffi.so --language kotlin --out-dir
+  android/app/src/main/kotlin --no-format`.
+- Android arm64 lib: set
+  `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/opt/android-sdk/ndk/<ver>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang`
+  and put an `aarch64-linux-android-clang` symlink on `PATH` (ring's build
+  script looks for the unversioned name); then
+  `cargo build --release --target aarch64-linux-android -p astrid-ffi` and copy
+  into `android/app/src/main/jniLibs/arm64-v8a/`.
 - `cargo fmt` and `cargo clippy` components are not installed; do not assume them.
 
 ## Layout

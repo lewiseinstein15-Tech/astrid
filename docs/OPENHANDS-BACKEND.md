@@ -35,6 +35,9 @@ base_url = "http://127.0.0.1:3000"
 # ENV VAR NAMES, never the values:
 session_api_key_env = "OPENHANDS_SESSION_API_KEY"
 llm_api_key_env = "LLM_API_KEY"
+# Or point at a key file (relative paths resolve against the data dir):
+# session_api_key_file = "secrets/openhands-session.key"
+# llm_api_key_file = "secrets/openhands-llm.key"
 model = "openhands/deepseek-v4.1-flash"
 # llm_base_url = "https://llm-proxy.example/v1"
 workspace = "/path/to/project"       # default: the session's cwd
@@ -53,10 +56,12 @@ command = "python3"
 args = ["examples/demo-mcp-server.py"]
 ```
 
-Keys are read from the environment at runtime. `openhands.session_api_key_env`
-names the agent-server session key (`X-Session-API-Key`); `llm_api_key_env`
-names the LLM key sent to the server. Neither is accepted inline in
-`config.toml`.
+Keys are resolved per call: the env var wins when set and non-empty, then the
+key file. A configured file that cannot be read is an error (a typo must not
+look like "no key"). `openhands.session_api_key_env` names the agent-server
+session key (`X-Session-API-Key`); `llm_api_key_env` names the LLM key sent to
+the server. Neither is accepted inline in `config.toml` — only a name or a
+path.
 
 Skills are read client-side: the frontmatter `name` (or the directory name)
 plus the body are sent as `{name, content, source, is_agentskills_format}`.
@@ -75,6 +80,33 @@ astrid
 `astrid doctor` probes `GET /server_info` with the session key and reports the
 server version, or the missing env var. `/providers`, `/tools`, `/skills`,
 `/mcp` and `/plugins` say that OpenHands owns those surfaces.
+
+## Android (Settings → Backend)
+
+The app cannot set process env vars, so it uses key files. `Settings → Backend`
+writes the same `[agent]` / `[openhands]` config to `<files>/core/config.toml`
+and stores the keys in app-private files with mode `0600`:
+
+```
+<files>/core/secrets/openhands-session.key
+<files>/core/secrets/openhands-llm.key
+```
+
+Saving rebuilds the core, so the switch applies without a relaunch. Point
+`base_url` at the machine running the agent server (its LAN address or a
+tunnel) — `127.0.0.1` is the phone itself. Empty key fields keep the stored
+keys, so re-saving after editing the URL does not require retyping them.
+
+Without the UI (debug build, adb):
+
+```bash
+adb push config.toml /data/local/tmp/config.toml
+adb push session.key /data/local/tmp/session.key
+adb shell run-as ai.astrid.app cp /data/local/tmp/config.toml files/core/config.toml
+adb shell run-as ai.astrid.app mkdir -p files/core/secrets
+adb shell run-as ai.astrid.app cp /data/local/tmp/session.key files/core/secrets/openhands-session.key
+adb shell run-as ai.astrid.app chmod 600 files/core/secrets/openhands-session.key
+```
 
 ## A turn
 

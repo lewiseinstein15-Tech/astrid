@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
@@ -199,7 +201,7 @@ fun OutlineButton(label: String, accent: Color, tag: String? = null, onClick: ()
 
 /** Single-line text form field with a label above. Tag sits on the field. */
 @Composable
-fun FormField(label: String, value: String, tag: String? = null, onValue: (String) -> Unit) {
+fun FormField(label: String, value: String, tag: String? = null, secret: Boolean = false, onValue: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         KitText(label, TextMuted, 12, FontWeight.SemiBold)
         Box(
@@ -214,6 +216,7 @@ fun FormField(label: String, value: String, tag: String? = null, onValue: (Strin
                 value = value,
                 onValueChange = onValue,
                 singleLine = true,
+                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
                 textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium),
                 cursorBrush = SolidColor(AccentOrange),
                 modifier = if (tag != null) Modifier.fillMaxWidth().testTag(tag) else Modifier.fillMaxWidth()

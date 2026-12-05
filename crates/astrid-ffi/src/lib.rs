@@ -17,7 +17,7 @@
 mod store;
 
 use astrid::session::{Session, TurnReport};
-use astrid_core::config::{AstridConfig, Profile, ProviderConfig, ProvidersConfig};
+use astrid_core::config::{AgentBackend, AstridConfig, Profile, ProviderConfig, ProvidersConfig};
 use astrid_core::envelope::RadarEnvelope;
 use astrid_core::events::{Event, NarrationKind, TurnOutcome};
 use astrid_core::ids::new_id;
@@ -26,7 +26,7 @@ use astrid_tools::GateDecision;
 use astrid_memory::protocol::PageSummary;
 use sha2::{Digest, Sha256};
 use std::net::ToSocketAddrs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{Store, now_ms};
@@ -43,6 +43,19 @@ pub struct AppInfo {
     pub tagline: String,
 }
 
+/// Which agent runtime is configured, and whether its secrets are present.
+/// The Settings screen renders this; `has_*` is true for an env var or a
+/// readable key file.
+#[derive(Debug, Clone, Record)]
+pub struct BackendInfo {
+    /// `native` or `openhands`.
+    pub kind: String,
+    pub base_url: String,
+    pub model: String,
+    pub has_session_key: bool,
+    pub has_llm_key: bool,
+}
+
 /// Why a bridge call failed. Kotlin renders these in the trace, never
 /// silently swallows them.
 #[derive(Debug, uniffi::Error)]
@@ -51,6 +64,7 @@ pub enum BridgeError {
     NoStore,
     NoCore,
     Io { msg: String },
+    Config { msg: String },
 }
 
 impl std::fmt::Display for BridgeError {
@@ -60,6 +74,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::NoStore => write!(f, "no store attached to this bridge"),
             BridgeError::NoCore => write!(f, "no core session attached to this bridge"),
             BridgeError::Io { msg } => write!(f, "io error: {msg}"),
+            BridgeError::Config { msg } => write!(f, "config error: {msg}"),
         }
     }
 }
@@ -472,6 +487,9 @@ pub struct Bridge {
     /// Build 1: this run's id, stamped into every persisted radar-Q envelope
     /// (radar §Q run_id). New id per process start — replay can group by run.
     current_run: String,
+    /// App-private data dir attached to the core. `config.toml` and the
+    /// OpenHands key files live here; backend settings write through it.
+    data_dir: Mutex<Option<PathBuf>>,
     /// The FIRST-TOKEN timeout this bridge was built with. Every core rebuild
     /// (set_provider / set_ladder / set_provider_protocol /
     /// set_permissions_profile) re-attaches through attach_core, which used
@@ -586,6 +604,50 @@ fn map_store<T>(r: Result<T, rusqlite::Error>) -> Result<T, BridgeError> {
 
 fn map_io<T>(r: Result<T, std::io::Error>) -> Result<T, BridgeError> {
     r.map_err(|e| BridgeError::Io { msg: e.to_string() })
+}
+
+/// True when the env var is set and non-empty, or the key file reads
+/// non-empty. Used only for the Settings summary — the client re-resolves.
+fn secret_available(env_name: &str, file: Option<&Path>) -> bool {
+    if !env_name.trim().is_empty() {
+        if std::env::var(env_name)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    file.and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|raw| !raw.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// App-private key file, readable by the app only.
+fn write_key_file(path: &Path, value: &str) -> Result<(), BridgeError> {
+    std::fs::write(path, value).map_err(|e| BridgeError::Io {
+        msg: format!("write {}: {e}", path.display()),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn backend_info_of(cfg: &AstridConfig) -> BackendInfo {
+    let oh = &cfg.openhands;
+    BackendInfo {
+        kind: match cfg.agent.backend {
+            AgentBackend::Native => "native",
+            AgentBackend::Openhands => "openhands",
+        }
+        .to_string(),
+        base_url: oh.base_url.clone(),
+        model: oh.model.clone(),
+        has_session_key: secret_available(&oh.session_api_key_env, oh.session_api_key_file.as_deref()),
+        has_llm_key: secret_available(&oh.llm_api_key_env, oh.llm_api_key_file.as_deref()),
+    }
 }
 
 /// Sanitize a user-supplied file name for on-disk storage.
@@ -715,6 +777,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run: new_id("run"),
+            data_dir: Mutex::new(None),
             first_token_timeout_secs: 30,
             profile_cache: Mutex::new(Profile::Auto),
             rung_health_cache: Mutex::new(Vec::new()),
@@ -750,6 +813,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run,
+            data_dir: Mutex::new(None),
             first_token_timeout_secs: 30,
             profile_cache: Mutex::new(Profile::Auto),
             rung_health_cache: Mutex::new(Vec::new()),
@@ -797,6 +861,7 @@ impl Bridge {
             stream_ring: std::sync::Arc::new(StreamRing::default()),
             turn_cancel: Mutex::new(None),
             current_run,
+            data_dir: Mutex::new(None),
             first_token_timeout_secs: first_token_timeout_secs.max(1),
             profile_cache: Mutex::new(Profile::Auto),
             rung_health_cache: Mutex::new(Vec::new()),
@@ -840,6 +905,90 @@ impl Bridge {
 
     pub fn greeting(&self) -> String {
         format!("Astrid core {} ready", env!("ASTRID_VERSION"))
+    }
+
+    /// The configured agent runtime and whether its secrets resolve.
+    pub fn backend_info(&self) -> Result<BackendInfo, BridgeError> {
+        let dir = self.attached_data_dir()?;
+        let (cfg, _) = AstridConfig::load(&dir)
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        Ok(backend_info_of(&cfg))
+    }
+
+    /// Switch the agent runtime and persist it to `<data_dir>/config.toml`.
+    /// Non-empty keys are written to app-private files (0600); an empty key
+    /// keeps the stored one, so re-saving without retyping works. The core is
+    /// rebuilt so the choice applies without a relaunch.
+    pub fn configure_backend(
+        &self,
+        kind: String,
+        base_url: String,
+        model: String,
+        session_key: String,
+        llm_key: String,
+    ) -> Result<BackendInfo, BridgeError> {
+        let dir = self.attached_data_dir()?;
+        // The turn loop holds the core mutex for the whole turn; rebuilding
+        // would block the settings screen until it ends. Refuse instead.
+        match self.core.try_lock() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(BridgeError::Config {
+                    msg: "a turn is running — stop it before switching backends".into(),
+                })
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
+        }
+        let (mut cfg, _) = AstridConfig::load(&dir)
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        cfg.data_dir = dir.clone();
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "native" => cfg.agent.backend = AgentBackend::Native,
+            "openhands" | "open-hands" => {
+                let base = base_url.trim();
+                let model = model.trim();
+                if base.is_empty() || model.is_empty() {
+                    return Err(BridgeError::Config {
+                        msg: "OpenHands needs a base URL and a model id".into(),
+                    });
+                }
+                let secrets = dir.join("secrets");
+                std::fs::create_dir_all(&secrets).map_err(|e| BridgeError::Io {
+                    msg: format!("create {}: {e}", secrets.display()),
+                })?;
+                let session_file = secrets.join("openhands-session.key");
+                let llm_file = secrets.join("openhands-llm.key");
+                if !session_key.trim().is_empty() {
+                    write_key_file(&session_file, session_key.trim())?;
+                }
+                if !llm_key.trim().is_empty() {
+                    write_key_file(&llm_file, llm_key.trim())?;
+                }
+                if !secret_available(&cfg.openhands.session_api_key_env, Some(&session_file)) {
+                    return Err(BridgeError::Config {
+                        msg: "a session key is required (X-Session-API-Key for the agent server)"
+                            .into(),
+                    });
+                }
+                cfg.agent.backend = AgentBackend::Openhands;
+                cfg.openhands.base_url = base.to_string();
+                cfg.openhands.model = model.to_string();
+                // Point at a file only when it exists: a dangling path would
+                // turn "no LLM key" into a hard error at conversation start.
+                cfg.openhands.session_api_key_file = session_file.exists().then_some(session_file);
+                cfg.openhands.llm_api_key_file = llm_file.exists().then_some(llm_file);
+            }
+            other => {
+                return Err(BridgeError::Config {
+                    msg: format!("unknown backend `{other}` (use native or openhands)"),
+                })
+            }
+        }
+        cfg.validate()
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        cfg.save().map_err(|e| BridgeError::Io { msg: e.to_string() })?;
+        self.attach_core_with_timeout(dir, self.first_token_timeout_secs)?;
+        self.backend_info()
     }
 
     pub fn uptime_ms(&self) -> u64 {
@@ -1907,6 +2056,14 @@ impl Bridge {
         Ok(row.id)
     }
 
+    fn attached_data_dir(&self) -> Result<PathBuf, BridgeError> {
+        self.data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BridgeError::NoCore)
+    }
+
     /// (Re)build the embedded core from the persisted provider config. The
     /// rebuild keeps the bridge's OWN first-token timeout (see the
     /// `first_token_timeout_secs` field) instead of silently resetting it.
@@ -1920,8 +2077,13 @@ impl Bridge {
         *self.sandbox_str.lock().unwrap_or_else(|e| e.into_inner()) =
             data_dir.join("agent-sandbox").display().to_string();
         map_io(std::fs::create_dir_all(&data_dir))?;
+        *self.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(data_dir.clone());
 
-        let mut cfg = AstridConfig::default();
+        // The app's config.toml is authoritative (Settings > Backend writes
+        // it). A malformed file falls back to defaults instead of blocking
+        // boot; Android always forces the safe profile and no stdio MCP.
+        let (mut cfg, _warnings) =
+            AstridConfig::load(&data_dir).unwrap_or_else(|_| (AstridConfig::default(), Vec::new()));
         cfg.data_dir = data_dir.clone();
         cfg.permissions = Profile::Auto;
         cfg.mcp.enabled = false; // stdio MCP servers are a phase-9 surface
@@ -2168,6 +2330,60 @@ mod stream_ring_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configure_backend_persists_keys_and_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        assert_eq!(b.backend_info().unwrap().kind, "native");
+
+        // OpenHands without a session key is rejected before anything is saved.
+        let err = b.configure_backend(
+            "openhands".into(),
+            "http://127.0.0.1:9".into(),
+            "test/model".into(),
+            String::new(),
+            String::new(),
+        );
+        assert!(err.is_err());
+        assert_eq!(b.backend_info().unwrap().kind, "native");
+
+        let info = b
+            .configure_backend(
+                "openhands".into(),
+                "http://127.0.0.1:9".into(),
+                "test/model".into(),
+                "SUPERSECRETSESSIONKEY".into(),
+                "SUPERSECRETLLMKEY".into(),
+            )
+            .unwrap();
+        assert_eq!(info.kind, "openhands");
+        assert!(info.has_session_key && info.has_llm_key);
+        assert_eq!(info.base_url, "http://127.0.0.1:9");
+
+        let cfg_raw = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(cfg_raw.contains("openhands"));
+        assert!(!cfg_raw.contains("SUPERSECRET"));
+        let key_path = dir.path().join("secrets/openhands-session.key");
+        assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "SUPERSECRETSESSIONKEY");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Switching back keeps the stored keys but stops using them.
+        let info = b
+            .configure_backend("native".into(), String::new(), String::new(), String::new(), String::new())
+            .unwrap();
+        assert_eq!(info.kind, "native");
+        assert_eq!(b.backend_info().unwrap().kind, "native");
+    }
 
     #[test]
     fn clear_provider_returns_to_the_built_in_ladder() {

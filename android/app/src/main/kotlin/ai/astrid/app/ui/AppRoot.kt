@@ -46,6 +46,7 @@ enum class Screen(val title: String, val accent: Color) {
     McpServers("MCP Servers", AccentIndigo),
     Scheduler("Scheduler", AccentSky),
     Settings("Settings", AccentSlate),
+    Backend("Backend", AccentSlate),
     Capabilities("Capabilities", AccentSlate),
     Providers("Providers", AccentSlate),
     ApprovalRules("Approvals", AccentSlate),
@@ -146,6 +147,7 @@ fun AstridApp(bridge: Bridge) {
                 onMenu = { drawerOpen = true },
                 onOpen = ::open
             )
+            Screen.Backend -> BackendScreen(bridge, onMenu = { drawerOpen = true })
             Screen.Capabilities -> CapabilitiesScreen(bridge, onMenu = { drawerOpen = true })
             Screen.Providers -> ProvidersScreen(bridge, onMenu = { drawerOpen = true })
             Screen.ApprovalRules -> ApprovalRulesScreen(bridge, onMenu = { drawerOpen = true })

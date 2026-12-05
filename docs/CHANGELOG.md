@@ -31,6 +31,7 @@
 - **Honesty**: `TurnOutcome::AwaitingApproval` removed (approvals surface as `ApprovalRequested`); the hook catalog is 9 wired events (`PreCompact` removed) and the docs now match.
 - **TUI**: `/mcp` and `/plugins` findings are single-line (the rail wrapped `\n` into "livedemo").
 - **Android build**: `AppRoot` imports `androidx.compose.material3` but the module was absent from the dependency list; the debug APK now compiles.
+- **Android backend**: Settings → Backend switches between the native agent and an OpenHands agent server. The core now loads the app's `config.toml` at attach (it used to ignore it); session/LLM keys are resolved from an env var or an app-private `0600` key file, and saving rebuilds the core so the choice applies without a relaunch.
 - Tests: full Rust workspace green.
 
 ## 0.2.2 (versionCode 2020) — Build 2: streaming core + providers

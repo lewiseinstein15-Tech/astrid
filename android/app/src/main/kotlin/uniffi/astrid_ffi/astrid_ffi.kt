@@ -689,11 +689,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_approval_request(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_backend_info(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_capabilities(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_chat_sessions(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_clear_provider(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_configure_backend(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_connectors(
     ): Int
@@ -833,12 +837,16 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_approval_request(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_backend_info(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_capabilities(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_chat_sessions(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_clear_provider(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_astrid_ffi_fn_method_bridge_configure_backend(`ptr`: Long,`kind`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`sessionKey`: RustBuffer.ByValue,`llmKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_connectors(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_delete_rule(`ptr`: Long,`id`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1063,6 +1071,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_approval_request() and 0xFFFF) != 50972) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_backend_info() and 0xFFFF) != 35797) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_capabilities() and 0xFFFF) != 54710) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1070,6 +1081,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_clear_provider() and 0xFFFF) != 14267) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_configure_backend() and 0xFFFF) != 20845) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_connectors() and 0xFFFF) != 60938) {
@@ -1641,6 +1655,11 @@ public interface BridgeInterface {
     fun `approvalRequest`(): ApprovalRequest?
     
     /**
+     * The configured agent runtime and whether its secrets resolve.
+     */
+    fun `backendInfo`(): BackendInfo
+    
+    /**
      * Build 1 (radar-K): the capability registry, synced from the core at
      * boot and persisted. Statuses are docs/audit.md truths — the app
      * renders built, partial, minimal AND absent rows.
@@ -1656,6 +1675,14 @@ public interface BridgeInterface {
      * next class's expectations (the chip-label order flake, root-caused).
      */
     fun `clearProvider`()
+    
+    /**
+     * Switch the agent runtime and persist it to `<data_dir>/config.toml`.
+     * Non-empty keys are written to app-private files (0600); an empty key
+     * keeps the stored one, so re-saving without retyping works. The core is
+     * rebuilt so the choice applies without a relaunch.
+     */
+    fun `configureBackend`(`kind`: kotlin.String, `baseUrl`: kotlin.String, `model`: kotlin.String, `sessionKey`: kotlin.String, `llmKey`: kotlin.String): BackendInfo
     
     fun `connectors`(): List<ConnectorRecord>
     
@@ -2075,6 +2102,23 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 
     
     /**
+     * The configured agent runtime and whether its secrets resolve.
+     */
+    @Throws(BridgeException::class)override fun `backendInfo`(): BackendInfo {
+            return FfiConverterTypeBackendInfo.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_backend_info(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Build 1 (radar-K): the capability registry, synced from the core at
      * boot and persisted. Statuses are docs/audit.md truths — the app
      * renders built, partial, minimal AND absent rows.
@@ -2123,6 +2167,31 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 }
     }
     
+    
+
+    
+    /**
+     * Switch the agent runtime and persist it to `<data_dir>/config.toml`.
+     * Non-empty keys are written to app-private files (0600); an empty key
+     * keeps the stored one, so re-saving without retyping works. The core is
+     * rebuilt so the choice applies without a relaunch.
+     */
+    @Throws(BridgeException::class)override fun `configureBackend`(`kind`: kotlin.String, `baseUrl`: kotlin.String, `model`: kotlin.String, `sessionKey`: kotlin.String, `llmKey`: kotlin.String): BackendInfo {
+            return FfiConverterTypeBackendInfo.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_configure_backend(
+        it,
+        
+        FfiConverterString.lower(`kind`),
+        FfiConverterString.lower(`baseUrl`),
+        FfiConverterString.lower(`model`),
+        FfiConverterString.lower(`sessionKey`),
+        FfiConverterString.lower(`llmKey`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -3081,6 +3150,67 @@ public object FfiConverterTypeApprovalRequest: FfiConverterRustBuffer<ApprovalRe
     override fun write(value: ApprovalRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`kind`, buf)
             FfiConverterString.write(value.`details`, buf)
+    }
+}
+
+
+
+/**
+ * Which agent runtime is configured, and whether its secrets are present.
+ * The Settings screen renders this; `has_*` is true for an env var or a
+ * readable key file.
+ */
+data class BackendInfo (
+    /**
+     * `native` or `openhands`.
+     */
+    var `kind`: kotlin.String
+    , 
+    var `baseUrl`: kotlin.String
+    , 
+    var `model`: kotlin.String
+    , 
+    var `hasSessionKey`: kotlin.Boolean
+    , 
+    var `hasLlmKey`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBackendInfo: FfiConverterRustBuffer<BackendInfo> {
+    override fun read(buf: ByteBuffer): BackendInfo {
+        return BackendInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BackendInfo) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`baseUrl`) +
+            FfiConverterString.allocationSize(value.`model`) +
+            FfiConverterBoolean.allocationSize(value.`hasSessionKey`) +
+            FfiConverterBoolean.allocationSize(value.`hasLlmKey`)
+    )
+
+    override fun write(value: BackendInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`baseUrl`, buf)
+            FfiConverterString.write(value.`model`, buf)
+            FfiConverterBoolean.write(value.`hasSessionKey`, buf)
+            FfiConverterBoolean.write(value.`hasLlmKey`, buf)
     }
 }
 
@@ -4238,6 +4368,14 @@ sealed class BridgeException: kotlin.Exception() {
             get() = "msg=${ `msg` }"
     }
     
+    class Config(
+        
+        val `msg`: kotlin.String
+        ) : BridgeException() {
+        override val message
+            get() = "msg=${ `msg` }"
+    }
+    
 
     
 
@@ -4265,6 +4403,9 @@ public object FfiConverterTypeBridgeError : FfiConverterRustBuffer<BridgeExcepti
             4 -> BridgeException.Io(
                 FfiConverterString.read(buf),
                 )
+            5 -> BridgeException.Config(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -4289,6 +4430,11 @@ public object FfiConverterTypeBridgeError : FfiConverterRustBuffer<BridgeExcepti
                 4UL
                 + FfiConverterString.allocationSize(value.`msg`)
             )
+            is BridgeException.Config -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`msg`)
+            )
         }
     }
 
@@ -4309,6 +4455,11 @@ public object FfiConverterTypeBridgeError : FfiConverterRustBuffer<BridgeExcepti
             }
             is BridgeException.Io -> {
                 buf.putInt(4)
+                FfiConverterString.write(value.`msg`, buf)
+                Unit
+            }
+            is BridgeException.Config -> {
+                buf.putInt(5)
                 FfiConverterString.write(value.`msg`, buf)
                 Unit
             }

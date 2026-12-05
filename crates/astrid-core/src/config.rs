@@ -242,7 +242,8 @@ impl Default for AgentConfig {
 }
 
 /// Connection and agent settings for the OpenHands backend. Secrets are
-/// referenced by ENV VAR NAME, never stored inline (same rule as `key_ref`).
+/// referenced by ENV VAR NAME or a key file, never stored inline (same rule
+/// as `key_ref`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenHandsConfig {
@@ -250,8 +251,14 @@ pub struct OpenHandsConfig {
     pub base_url: String,
     /// Env var holding the agent-server session key (`X-Session-API-Key`).
     pub session_api_key_env: String,
+    /// File holding the session key; used when the env var is unset or empty.
+    /// Relative paths resolve against the data dir.
+    pub session_api_key_file: Option<PathBuf>,
     /// Env var holding the LLM API key passed to the server.
     pub llm_api_key_env: String,
+    /// File holding the LLM API key; used when the env var is unset or empty.
+    /// Relative paths resolve against the data dir.
+    pub llm_api_key_file: Option<PathBuf>,
     /// Optional OpenAI-compatible base URL for the LLM.
     pub llm_base_url: Option<String>,
     /// Model id, e.g. `openhands/deepseek-v4.1-flash`.
@@ -283,7 +290,9 @@ impl Default for OpenHandsConfig {
         Self {
             base_url: "http://127.0.0.1:3000".to_string(),
             session_api_key_env: "OPENHANDS_SESSION_API_KEY".to_string(),
+            session_api_key_file: None,
             llm_api_key_env: "LLM_API_KEY".to_string(),
+            llm_api_key_file: None,
             llm_base_url: None,
             model: "gpt-5.5".to_string(),
             workspace: None,
@@ -384,7 +393,38 @@ impl AstridConfig {
         }
         let mut cfg: Self = value.try_into()?;
         cfg.data_dir = data_dir.to_path_buf();
+        // Key files are relative to the data dir so a config can travel with
+        // the state (the Android app ships both in app-private storage).
+        for path in [
+            &mut cfg.openhands.session_api_key_file,
+            &mut cfg.openhands.llm_api_key_file,
+        ] {
+            if let Some(file) = path {
+                if file.is_relative() {
+                    *file = data_dir.join(&*file);
+                }
+            }
+        }
         Ok((cfg, warnings))
+    }
+
+    /// Write the config back to `<data_dir>/config.toml`. Runtime-only
+    /// secrets (`ProviderConfig::key`) are skipped by serde, so saving never
+    /// puts a key on disk.
+    pub fn save(&self) -> Result<()> {
+        let dir = if self.data_dir.as_os_str().is_empty() {
+            PathBuf::from(".astrid")
+        } else {
+            self.data_dir.clone()
+        };
+        let path = dir.join("config.toml");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let raw = toml::to_string_pretty(self)
+            .map_err(|e| Error::Config(format!("serialize config: {e}")))?;
+        std::fs::write(&path, raw)?;
+        Ok(())
     }
 
     /// Validate `key_ref` fields: an env-var NAME or empty — never an inline key.
@@ -421,10 +461,29 @@ impl AstridConfig {
                     "agent.backend = \"openhands\" requires openhands.model".to_string(),
                 ));
             }
-            for (field, value) in [
-                ("session_api_key_env", &self.openhands.session_api_key_env),
-                ("llm_api_key_env", &self.openhands.llm_api_key_env),
+            for (field, value, file) in [
+                (
+                    "session_api_key_env",
+                    &self.openhands.session_api_key_env,
+                    &self.openhands.session_api_key_file,
+                ),
+                (
+                    "llm_api_key_env",
+                    &self.openhands.llm_api_key_env,
+                    &self.openhands.llm_api_key_file,
+                ),
             ] {
+                if value.trim().is_empty() {
+                    // A key file is a complete source; an empty env name is
+                    // only an error when there is no file to fall back to.
+                    if file.is_none() && field == "session_api_key_env" {
+                        return Err(Error::Config(
+                            "openhands needs session_api_key_env or session_api_key_file"
+                                .to_string(),
+                        ));
+                    }
+                    continue;
+                }
                 let mut cs = value.chars();
                 let first_ok = cs
                     .next()
@@ -436,6 +495,21 @@ impl AstridConfig {
                     return Err(Error::Config(format!(
                         "openhands.{field} must be an ENV VAR NAME, never an inline key"
                     )));
+                }
+            }
+            for (field, file) in [
+                (
+                    "session_api_key_file",
+                    &self.openhands.session_api_key_file,
+                ),
+                ("llm_api_key_file", &self.openhands.llm_api_key_file),
+            ] {
+                if let Some(path) = file {
+                    if path.as_os_str().is_empty() {
+                        return Err(Error::Config(format!(
+                            "openhands.{field} must not be empty"
+                        )));
+                    }
                 }
             }
             if !self.openhands.mcp_servers.is_object() {
@@ -477,6 +551,60 @@ mod tests {
         let back: AstridConfig = toml::from_str(&raw).unwrap();
         assert_eq!(back.agent_name, "Astrid");
         assert_eq!(back.permissions, Profile::Auto);
+    }
+
+    #[test]
+    fn key_files_resolve_against_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+[agent]
+backend = "openhands"
+
+[openhands]
+base_url = "http://127.0.0.1:3000"
+model = "test/model"
+session_api_key_file = "secrets/session.key"
+llm_api_key_file = "/abs/llm.key"
+"#,
+        )
+        .unwrap();
+        let (cfg, warnings) = AstridConfig::load(dir.path()).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            cfg.openhands.session_api_key_file.as_deref(),
+            Some(dir.path().join("secrets/session.key").as_path())
+        );
+        assert_eq!(
+            cfg.openhands.llm_api_key_file.as_deref(),
+            Some(std::path::Path::new("/abs/llm.key"))
+        );
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn save_roundtrips_and_never_writes_runtime_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.providers.providers.insert(
+            "groq".into(),
+            ProviderConfig {
+                key: Some("sk-secret".into()),
+                ..ProviderConfig::default()
+            },
+        );
+        cfg.openhands.session_api_key_file = Some(dir.path().join("secrets/session.key"));
+        cfg.save().unwrap();
+
+        let raw = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!raw.contains("sk-secret"));
+        let (back, _) = AstridConfig::load(dir.path()).unwrap();
+        assert_eq!(
+            back.openhands.session_api_key_file,
+            Some(dir.path().join("secrets/session.key"))
+        );
     }
 
     #[test]
