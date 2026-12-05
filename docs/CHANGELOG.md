@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — OpenHands backend
+## 0.2.3 (versionCode 2030) — OpenHands backend
 
 - **Backend switch**: `[agent] backend = "openhands"` replaces the native turn
   loop with an OpenHands agent server (`astrid-openhands` REST bridge). The
@@ -23,7 +23,7 @@
 - Tests: `astrid-openhands` mock-server integration (create → send → poll →
   map); full workspace green.
 
-## Unreleased — repository review fixes
+### Repository review fixes
 
 - **Security**: the shell sandbox guard rejects absolute paths, `..`, `~`, `$PWD`, `$(…)` and backtick escapes, and resolves symlinks before the containment check; pipe-to-shell detection also covers python/perl/ruby/node; plugin and MCP tool risk can be raised by config but never lowered below High; provider keys are runtime-only (`serde(skip)`, redacted `Debug`) and never accepted from `config.toml`.
 - **Reliability**: an SSE stream that ends without `[DONE]` fails the turn instead of returning partial text as final; MCP pending requests are dropped on EOF, send failure and timeout; `remember` upserts by topic+kind; model-supplied recall `k` is clamped to 50; web-fetch redirects are bounded to 3 hops and http/https.
