@@ -30,6 +30,8 @@ pub struct TuiStatus {
     pub mcp_lines: Vec<String>,
     /// Number of loaded manifest plugins.
     pub plugin_count: usize,
+    /// `Some("OpenHands")` when an external runtime owns agents/skills/MCP/plugins.
+    pub managed_by: Option<String>,
 }
 
 enum UiKey {
@@ -477,7 +479,6 @@ fn outcome_label(o: &TurnOutcome) -> String {
     match o {
         TurnOutcome::Completed => "completed".into(),
         TurnOutcome::CompletedFastPath => "completed (fast path)".into(),
-        TurnOutcome::AwaitingApproval => "awaiting approval".into(),
         TurnOutcome::Cancelled => "cancelled".into(),
         TurnOutcome::Failed(r) => format!("failed: {r}"),
         TurnOutcome::Unverified => "unverified".into(),
@@ -744,13 +745,20 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     }
 
     rail.push(section("capabilities", m));
-    rail.push(Line::styled(
-        format!(
-            "agents {} · skills {} · hooks {}",
-            m.status.agent_count, m.status.skill_count, m.status.hook_count
-        ),
-        m.pal.fg(m.pal.info),
-    ));
+    if let Some(owner) = &m.status.managed_by {
+        rail.push(Line::styled(
+            format!("agents · skills · plugins → {owner}"),
+            m.pal.fg(m.pal.info),
+        ));
+    } else {
+        rail.push(Line::styled(
+            format!(
+                "agents {} · skills {} · hooks {}",
+                m.status.agent_count, m.status.skill_count, m.status.hook_count
+            ),
+            m.pal.fg(m.pal.info),
+        ));
+    }
     rail.push(Line::styled(
         format!(
             "memory {} pages · turns {}",
@@ -914,6 +922,7 @@ fn grouped_tools(names: &[String]) -> Vec<(&'static str, Vec<String>)> {
     let mut meta: Vec<String> = Vec::new();
     let mut mcp: Vec<String> = Vec::new();
     let mut plugin: Vec<String> = Vec::new();
+    let mut openhands: Vec<String> = Vec::new();
     for n in names {
         if n.starts_with("fs_") {
             fs.push(n.clone());
@@ -931,6 +940,9 @@ fn grouped_tools(names: &[String]) -> Vec<(&'static str, Vec<String>)> {
             mcp.push(n.clone());
         } else if n.starts_with("plugin_") {
             plugin.push(n.clone());
+        } else if n.ends_with("Tool") {
+            // OpenHands tool class names (TerminalTool, FileEditorTool, ...).
+            openhands.push(n.clone());
         } else {
             meta.push(n.clone());
         }
@@ -945,6 +957,7 @@ fn grouped_tools(names: &[String]) -> Vec<(&'static str, Vec<String>)> {
         ("workforce", agent),
         ("mcp", mcp),
         ("plugins", plugin),
+        ("openhands", openhands),
         ("meta", meta),
     ] {
         if !group.is_empty() {
@@ -975,6 +988,7 @@ mod tests {
             ladder_summary: vec![],
             mcp_lines: vec![],
             plugin_count: 0,
+            managed_by: None,
         })
     }
 

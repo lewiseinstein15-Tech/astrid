@@ -4,7 +4,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import ai.astrid.app.ui.AstridApp
+import ai.astrid.app.ui.AstridBoot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
 
 /**
@@ -30,11 +39,16 @@ object AstridBridge {
         instance = null
     }
 
+    /**
+     * Attach the core. This opens SQLite, scans plugins and may handshake
+     * with MCP servers, so callers must run it OFF the main thread
+     * (MainActivity does it on Dispatchers.IO; TaskWorker already runs on a
+     * worker thread). `instance` is published only after a successful
+     * attach, so a failed attempt can be retried.
+     */
+    @Synchronized
     fun init(filesDir: java.io.File) {
         if (instance != null) return
-        // The event log + chat store live in app-private storage; the paths
-        // are handed to Rust, which owns the SQLite connection and the turn
-        // loop. Every process start logs a core.boot event.
         instance = Bridge.withCoreTimeout(
             dbPath = filesDir.resolve("astrid.db").absolutePath,
             dataDir = filesDir.resolve("core").absolutePath,
@@ -52,9 +66,34 @@ class MainActivity : ComponentActivity() {
         // handlers BEFORE the bridge so even an init failure is captured.
         Diagnostics.install(this)
         Diagnostics.startWatchdog(this)
-        AstridBridge.init(filesDir)
+        val filesDir = filesDir
         setContent {
-            AstridApp(bridge = AstridBridge.bridge)
+            var bridge by remember { mutableStateOf<Bridge?>(null) }
+            var error by remember { mutableStateOf<String?>(null) }
+            var attempt by remember { mutableIntStateOf(0) }
+            LaunchedEffect(attempt) {
+                error = null
+                bridge = null
+                try {
+                    withContext(Dispatchers.IO) { AstridBridge.init(filesDir) }
+                    bridge = AstridBridge.bridge
+                } catch (t: Throwable) {
+                    runCatching {
+                        Diagnostics.writeCrashFile(
+                            applicationContext,
+                            Thread.currentThread(),
+                            t,
+                        )
+                    }
+                    error = t.message ?: t.javaClass.simpleName
+                }
+            }
+            val ready = bridge
+            if (ready != null) {
+                AstridApp(bridge = ready)
+            } else {
+                AstridBoot(error = error, onRetry = { attempt++ })
+            }
         }
     }
 
@@ -62,7 +101,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         // Background: a waiting approval must stay answerable — the
         // notification carries the same Deny/Approve buttons as the popup.
-        runCatching { ApprovalNotifier.maybeNotify(this) }
+        // The lookup touches the bridge, so keep it off the main thread: a
+        // long turn must not block here.
+        Thread(
+            { runCatching { ApprovalNotifier.maybeNotify(applicationContext) } },
+            "astrid-approval-notify",
+        ).start()
     }
 
     override fun onResume() {

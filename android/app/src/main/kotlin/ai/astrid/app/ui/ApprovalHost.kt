@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
 import uniffi.astrid_ffi.EventRecord
@@ -108,6 +110,7 @@ fun derivePendingApproval(bridge: Bridge): ApprovalPending? {
 @Composable
 fun ApprovalHost(bridge: Bridge) {
     var pending by remember { mutableStateOf<ApprovalPending?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -157,14 +160,20 @@ fun ApprovalHost(bridge: Bridge) {
             Row(Modifier.fillMaxWidth().height(52.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
                     OutlineButton("Deny", Danger, tag = "approval/deny") {
-                        resolve(state, false)
-                        pending = null
+                        // resolveShell RUNS the command: never on the main
+                        // thread, or an approved build freezes the UI.
+                        scope.launch {
+                            withContext(Dispatchers.IO) { resolve(state, false) }
+                            pending = null
+                        }
                     }
                 }
                 Box(Modifier.weight(1f)) {
                     FilledButton("Approve", AccentGreen, tag = "approval/approve") {
-                        resolve(state, true)
-                        pending = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) { resolve(state, true) }
+                            pending = null
+                        }
                     }
                 }
             }

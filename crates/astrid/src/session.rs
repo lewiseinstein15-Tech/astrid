@@ -3,8 +3,9 @@
 
 use crate::eventlog::EventPump;
 use astrid_core::{
-    capability_reply, classify, identity_reply, new_id, now_iso, small_talk_reply, Event,
-    HookRegistry, Intent, NarrationKind, Profile, TurnOutcome,
+    capability_reply, classify, identity_reply, new_id, now_iso, run_hook, small_talk_reply,
+    AgentBackend, Event, HookDecision, HookEvent, HookRegistry, Intent, NarrationKind, Profile,
+    TurnOutcome,
 };
 use astrid_mcp::McpClient;
 use astrid_memory::MemoryKernel;
@@ -38,6 +39,16 @@ pub struct TurnReport {
     pub ttft_ms: Option<u64>,
 }
 
+fn outcome_name(outcome: &TurnOutcome) -> String {
+    match outcome {
+        TurnOutcome::Completed => "completed".into(),
+        TurnOutcome::CompletedFastPath => "completed_fast_path".into(),
+        TurnOutcome::Cancelled => "cancelled".into(),
+        TurnOutcome::Failed(r) => format!("failed: {r}"),
+        TurnOutcome::Unverified => "unverified".into(),
+    }
+}
+
 /// Headless approval policy (TUI mode uses the live bridge instead).
 #[derive(Clone, Copy)]
 pub enum HeadlessApproval {
@@ -55,6 +66,9 @@ pub struct Session {
     pub hooks: Arc<HookRegistry>,
     pub ladder: Arc<ProviderLadder>,
     pub provider_desc: String,
+    /// OpenHands backend: owns the loop, tools, skills, MCP and plugins.
+    pub openhands: Option<tokio::sync::Mutex<astrid_openhands::OpenHandsClient>>,
+    pub openhands_workspace: std::path::PathBuf,
     /// Live MCP server clients (kept alive for the session; adapters hold Arcs).
     pub mcp_clients: Vec<Arc<McpClient>>,
     /// One line per MCP server: connection outcome, shown by /mcp and the TUI.
@@ -89,7 +103,12 @@ impl Session {
         let session_id = new_id("sess");
 
         let memory = Arc::new(MemoryKernel::open(&data_dir.join("memory"))?);
-        let skills = Arc::new(SkillIndex::load(Some(&data_dir.join("skills")))?);
+        let skills = if cfg.agent.backend == AgentBackend::Openhands {
+            // OpenHands owns skills; do not scan Astrid's project skill dir.
+            Arc::new(SkillIndex::load(None)?)
+        } else {
+            Arc::new(SkillIndex::load(Some(&data_dir.join("skills")))?)
+        };
         let roster = Roster::bundled();
         let hooks = Arc::new(HookRegistry::load(&data_dir)?);
 
@@ -99,10 +118,19 @@ impl Session {
             .expect("registry not yet shared");
         reg_mut.gate = astrid_tools::PermissionGate { profile: cfg.permissions };
 
+        // OpenHands owns the agentic layer: its tools, skills, MCP servers and
+        // plugins replace the local registry wiring below.
+        let openhands_mode = cfg.agent.backend == AgentBackend::Openhands;
+        let openhands_workspace = cfg
+            .openhands
+            .workspace
+            .clone()
+            .unwrap_or_else(|| confinement_root.clone());
+
         // ---- plugins: manifest tools wired into the same registry ----
         let mut plugin_names = Vec::new();
         let mut plugin_problems = Vec::new();
-        if cfg.plugins.enabled {
+        if cfg.plugins.enabled && !openhands_mode {
             let (plugin_tools, problems) = PluginTool::scan(&data_dir);
             for tool in plugin_tools {
                 plugin_names.push(tool.name().to_string());
@@ -114,7 +142,9 @@ impl Session {
         // ---- MCP servers: spawn, handshake, adapt tools into the registry ----
         let mut mcp_clients = Vec::new();
         let mut mcp_report = Vec::new();
-        if cfg.mcp.enabled {
+        if openhands_mode {
+            mcp_report.push("managed by OpenHands (agent.mcp_config)".to_string());
+        } else if cfg.mcp.enabled {
             for server_cfg in &cfg.mcp.servers {
                 let name = &server_cfg.name;
                 if !server_cfg.enabled {
@@ -157,16 +187,28 @@ impl Session {
         }
 
         let ladder = Arc::new(ProviderLadder::from_config(&cfg.providers));
-        let provider_desc = ladder
-            .rung_summary()
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "offline".to_string());
+        let provider_desc = if openhands_mode {
+            format!("openhands @ {}", cfg.openhands.base_url)
+        } else {
+            ladder
+                .rung_summary()
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "offline".to_string())
+        };
+        let openhands = if openhands_mode {
+            Some(tokio::sync::Mutex::new(
+                astrid_openhands::OpenHandsClient::new(cfg.openhands.clone())?,
+            ))
+        } else {
+            None
+        };
 
         let session_started = Event::SessionStarted {
             session_id: session_id.clone(),
             config_fingerprint: format!(
-                "profile={} providers={} mcp={} plugins={}",
+                "backend={} profile={} providers={} mcp={} plugins={}",
+                if openhands_mode { "openhands" } else { "native" },
                 cfg.permissions.as_str(),
                 cfg.providers.ladder.join(","),
                 mcp_clients.len(),
@@ -186,6 +228,8 @@ impl Session {
             hooks,
             ladder,
             provider_desc,
+            openhands,
+            openhands_workspace,
             mcp_clients,
             mcp_report,
             plugin_names,
@@ -212,6 +256,22 @@ impl Session {
         });
         *session.delegate.write().expect("delegate lock") = Some(flow as Arc<dyn DelegateSink>);
 
+        // SessionStart hooks run once the whole graph is wired; a Block
+        // aborts the session instead of pretending it started cleanly.
+        let start_payload = serde_json::json!({
+            "session_id": session.session_id,
+            "data_dir": data_dir.display().to_string(),
+            "profile": cfg.permissions.as_str(),
+            "provider": session.provider_desc,
+            "tools": session.registry.names(),
+        });
+        if let Some(reason) = session
+            .run_event_hooks(HookEvent::SessionStart, &start_payload)
+            .await
+        {
+            return Err(astrid_core::Error::HookBlocked(reason));
+        }
+
         Ok((session, rx))
     }
 
@@ -225,9 +285,11 @@ impl Session {
         self.stream_btx.subscribe()
     }
 
-    /// End the session: emits `session.ended`; the pump stops once all senders
-    /// drop.
+    /// End the session: fires the `session_end` hook, then emits
+    /// `session.ended`; the pump stops once all senders drop.
     pub async fn end(&self) {
+        let payload = serde_json::json!({ "session_id": self.session_id });
+        let _ = self.run_event_hooks(HookEvent::SessionEnd, &payload).await;
         self.emit(Event::SessionEnded {
             session_id: self.session_id.clone(),
         })
@@ -245,40 +307,118 @@ impl Session {
         .await;
         self.cancel.store(false, Ordering::SeqCst);
 
-        if let Some(reply) = self.slash_command(input, &turn_id).await {
-            return Ok(self
-                .close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
-                .await);
+        // UserPromptSubmit hooks can block the turn before any work happens.
+        let submit_payload = serde_json::json!({
+            "session_id": self.session_id,
+            "turn_id": turn_id,
+            "prompt": input,
+        });
+        if let Some(reason) = self
+            .run_event_hooks(HookEvent::UserPromptSubmit, &submit_payload)
+            .await
+        {
+            self.narrate(
+                &turn_id,
+                NarrationKind::Decision,
+                format!("blocked by user_prompt_submit hook: {reason}"),
+            )
+            .await;
+            let report = self
+                .close_turn(
+                    &turn_id,
+                    TurnOutcome::Failed(reason.clone()),
+                    Some(format!("blocked by hook: {reason}")),
+                    0,
+                )
+                .await;
+            self.fire_turn_completed_hook(&report).await;
+            return Ok(report);
         }
 
-        match classify(input) {
-            Intent::SmallTalk => {
-                let reply = small_talk_reply(input);
-                self.stream_paced(&turn_id, &reply).await;
-                Ok(self
-                    .close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
-                    .await)
+        let report = if let Some(reply) = self.slash_command(input, &turn_id).await {
+            self.close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
+                .await
+        } else if self.openhands.is_some() {
+            self.openhands_turn(input, &turn_id).await?
+        } else {
+            match classify(input) {
+                Intent::SmallTalk => {
+                    let reply = small_talk_reply(input);
+                    self.stream_paced(&turn_id, &reply).await;
+                    self.close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
+                        .await
+                }
+                Intent::CapabilityQuestion => {
+                    let reply = self.capability_answer();
+                    self.stream_paced(&turn_id, &reply).await;
+                    self.close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
+                        .await
+                }
+                Intent::Identity => {
+                    // Identity costs zero model calls: the agent says who it is
+                    // from live state, never by "thinking".
+                    let reply = identity_reply("Astrid", &self.provider_desc);
+                    self.narrate(&turn_id, NarrationKind::Ack, "identity question — answering from live state")
+                        .await;
+                    self.stream_paced(&turn_id, &reply).await;
+                    self.close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
+                        .await
+                }
+                Intent::Task => self.agent_turn(input, &turn_id).await?,
             }
-            Intent::CapabilityQuestion => {
-                let reply = self.capability_answer();
-                self.stream_paced(&turn_id, &reply).await;
-                Ok(self
-                    .close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
-                    .await)
+        };
+        self.fire_turn_completed_hook(&report).await;
+        Ok(report)
+    }
+
+    /// Fire every hook registered for a lifecycle event (matcher ignored) and
+    /// return the first Block reason. Each decision is a `hook.fired` receipt.
+    async fn run_event_hooks(
+        &self,
+        event: HookEvent,
+        payload: &serde_json::Value,
+    ) -> Option<String> {
+        let mut block = None;
+        for mut spec in self.hooks.specs_for_event(&event) {
+            if spec.timeout_ms.is_none() {
+                spec.timeout_ms = Some(self.cfg.hooks.timeout_ms);
             }
-            Intent::Identity => {
-                // Identity costs zero model calls: the agent says who it is
-                // from live state, never by "thinking".
-                let reply = identity_reply("Astrid", &self.provider_desc);
-                self.narrate(&turn_id, NarrationKind::Ack, "identity question — answering from live state")
-                    .await;
-                self.stream_paced(&turn_id, &reply).await;
-                Ok(self
-                    .close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
-                    .await)
+            let decision = run_hook(&spec, payload, Some(&self.session_id)).await;
+            let label = match &decision {
+                HookDecision::Allow => "allow",
+                HookDecision::Block { .. } => "block",
+                HookDecision::Warn { .. } => "warn",
+                HookDecision::FailOpen { .. } => "fail-open",
+            };
+            self.emit(Event::HookFired {
+                event: event.as_str().to_string(),
+                script: spec.command.clone(),
+                decision: label.to_string(),
+            })
+            .await;
+            if block.is_none() {
+                if let HookDecision::Block { reason } = decision {
+                    block = Some(reason);
+                }
             }
-            Intent::Task => self.agent_turn(input, &turn_id).await,
         }
+        block
+    }
+
+    async fn fire_turn_completed_hook(&self, report: &TurnReport) {
+        let payload = serde_json::json!({
+            "session_id": self.session_id,
+            "turn_id": report.turn_id,
+            "outcome": outcome_name(&report.outcome),
+            "provider": report.provider,
+            "ladder_slid": report.ladder_slid,
+            "model_calls": report.model_calls,
+            "answer_preview": report
+                .answer
+                .as_deref()
+                .map(|a| a.chars().take(200).collect::<String>()),
+        });
+        let _ = self.run_event_hooks(HookEvent::TurnCompleted, &payload).await;
     }
 
     /// Word-boundary paced streaming: emit the text as MessageDelta chunks so
@@ -326,6 +466,62 @@ impl Session {
             text: text.into(),
         })
         .await;
+    }
+
+    /// One turn through the OpenHands agent server. The server owns the loop,
+    /// tools, skills, MCP servers and plugins; we only forward the message and
+    /// map its event log onto Astrid's events.
+    async fn openhands_turn(
+        &self,
+        input: &str,
+        turn_id: &str,
+    ) -> astrid_core::Result<TurnReport> {
+        let client = self
+            .openhands
+            .as_ref()
+            .expect("openhands_turn called without a backend");
+        let mut guard = client.lock().await;
+        let result = guard
+            .run_turn(
+                input,
+                turn_id,
+                &self.openhands_workspace,
+                &self.events,
+                &self.cancel,
+            )
+            .await;
+        drop(guard);
+
+        let (outcome, answer, model_calls) = match result {
+            Ok(turn) if turn.cancelled => {
+                (TurnOutcome::Cancelled, turn.answer, turn.model_calls)
+            }
+            Ok(turn) => match turn.error {
+                Some(error) => (TurnOutcome::Failed(error), turn.answer, turn.model_calls),
+                None => (TurnOutcome::Completed, turn.answer, turn.model_calls),
+            },
+            Err(error) => (TurnOutcome::Failed(error.to_string()), None, 0),
+        };
+        let provider = "openhands".to_string();
+        self.emit(Event::TurnCompleted {
+            turn_id: turn_id.to_string(),
+            outcome: outcome.clone(),
+            provider: provider.clone(),
+            ladder_slid: 0,
+            model_calls,
+        })
+        .await;
+        Ok(TurnReport {
+            turn_id: turn_id.to_string(),
+            outcome,
+            answer,
+            provider,
+            ladder_slid: 0,
+            model_calls,
+            fallback_reason: None,
+            usage: None,
+            ttft_ms: None,
+        })
     }
 
     async fn close_turn(
@@ -382,43 +578,62 @@ impl Session {
                  /theme <name>, /clear (tui), /quit — anything else goes to the agent"
                     .to_string(),
             ),
-            "/tools" => Some(format!("tools: {}", self.registry.names().join(", "))),
-            "/skills" => Some(format!(
-                "skills: {}",
-                self.skills
-                    .list()
-                    .into_iter()
-                    .map(|s| s.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+            "/tools" => Some(if self.openhands.is_some() {
+                format!(
+                    "tools: managed by OpenHands ({})",
+                    self.cfg.openhands.tools.join(", ")
+                )
+            } else {
+                format!("tools: {}", self.registry.names().join(", "))
+            }),
+            "/skills" => Some(if self.openhands.is_some() {
+                "skills: managed by OpenHands (agent_context.skills + ~/.openhands/skills)"
+                    .to_string()
+            } else {
+                format!(
+                    "skills: {}",
+                    self.skills
+                        .list()
+                        .into_iter()
+                        .map(|s| s.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }),
             "/memory" => Some(format!(
                 "memory: {} pages (five-verb protocol v1: recall, remember, entity, synthesize, forget)",
                 self.memory.page_count()
             )),
-            "/providers" => Some(format!(
-                "ladder: {}",
-                self.ladder.rung_summary().join(" | ")
-            )),
-            "/mcp" => Some(if self.mcp_report.is_empty() {
+            "/providers" => Some(if self.openhands.is_some() {
+                format!("provider: openhands @ {}", self.cfg.openhands.base_url)
+            } else {
+                format!("ladder: {}", self.ladder.rung_summary().join(" | "))
+            }),
+            "/mcp" => Some(if self.openhands.is_some() {
+                format!("mcp: {}", self.mcp_report.join(" | "))
+            } else if self.mcp_report.is_empty() {
                 "mcp: no servers configured ([mcp.servers] in .astrid/config.toml)".to_string()
             } else {
                 format!(
-                    "mcp: {} client(s) live\n{}",
+                    "mcp: {} client(s) live — {}",
                     self.mcp_clients.len(),
-                    self.mcp_report.join("\n")
+                    self.mcp_report.join(" | ")
                 )
             }),
             "/plugins" => {
-                let mut out = if self.plugin_names.is_empty() {
-                    "plugins: none loaded (plugins/<name>/plugin.toml)".to_string()
+                if self.openhands.is_some() {
+                    Some("plugins: managed by OpenHands (conversation `plugins`)".to_string())
                 } else {
-                    format!("plugins: {}", self.plugin_names.join(", "))
-                };
-                for p in &self.plugin_problems {
-                    out.push_str(&format!("\nplugin problem: {p}"));
+                    let mut out = if self.plugin_names.is_empty() {
+                        "plugins: none loaded (plugins/<name>/plugin.toml)".to_string()
+                    } else {
+                        format!("plugins: {}", self.plugin_names.join(", "))
+                    };
+                    for p in &self.plugin_problems {
+                        out.push_str(&format!(" | plugin problem: {p}"));
+                    }
+                    Some(out)
                 }
-                Some(out)
             }
             "/hooks" => Some(if self.hooks.is_empty() {
                 "hooks: none registered (.astrid/hooks.toml)".to_string()
@@ -452,7 +667,7 @@ impl Session {
         // per model call; the last call's values are what the receipt keeps.
         let mut ttft_ms: Option<u64> = None;
         let mut usage: Option<astrid_providers::Usage> = None;
-        let mut streamed_deltas = false;
+        let mut streamed_deltas;
         let mut answer: Option<String> = None;
         let mut provider_seen: Option<String> = None;
         let mut ladder_slid = 0usize;
@@ -474,6 +689,9 @@ impl Session {
                 outcome = TurnOutcome::Cancelled;
                 break;
             }
+            // The flag describes THIS call: a later step served by a
+            // non-streaming rung must still emit its final answer.
+            streamed_deltas = false;
             if step > 0 {
                 let observations = messages.iter().filter(|m| m.role == Role::Tool).count();
                 self.narrate(

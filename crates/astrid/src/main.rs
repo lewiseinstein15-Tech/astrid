@@ -113,21 +113,46 @@ async fn tui_main() -> Result<()> {
         runner_session.end().await;
     });
 
+    let openhands = session.openhands.is_some();
     let status = astrid_tui::TuiStatus {
         agent_name: session.cfg.agent_name.clone(),
         session_id: session.session_id.clone(),
         provider_desc: session.provider_desc.clone(),
         profile: session.cfg.permissions.as_str().to_string(),
-        tool_names: session.registry.names(),
-        skill_count: session.skills.list().len(),
-        agent_count: session.roster.agents().len(),
+        tool_names: if openhands {
+            session.cfg.openhands.tools.clone()
+        } else {
+            session.registry.names()
+        },
+        skill_count: if openhands {
+            0
+        } else {
+            session.skills.list().len()
+        },
+        agent_count: if openhands {
+            0
+        } else {
+            session.roster.agents().len()
+        },
         memory_pages: session.memory.page_count(),
         data_dir: data_dir.display().to_string(),
-        hook_count: session.hooks.specs.len(),
+        hook_count: if openhands { 0 } else { session.hooks.specs.len() },
         theme: session.cfg.tui.theme.clone(),
-        ladder_summary: session.ladder.rung_summary(),
+        ladder_summary: if openhands {
+            vec![format!(
+                "openhands @ {}: configured",
+                session.cfg.openhands.base_url
+            )]
+        } else {
+            session.ladder.rung_summary()
+        },
         mcp_lines: session.mcp_report.clone(),
-        plugin_count: session.plugin_names.len(),
+        plugin_count: if openhands {
+            0
+        } else {
+            session.plugin_names.len()
+        },
+        managed_by: openhands.then(|| "OpenHands".to_string()),
     };
 
     let res = astrid_tui::run_app(rx, input_tx, bridge, cancel, status).await;

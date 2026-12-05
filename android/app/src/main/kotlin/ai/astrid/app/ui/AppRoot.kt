@@ -3,15 +3,25 @@ package ai.astrid.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import uniffi.astrid_ffi.Bridge
 
 /**
@@ -40,6 +50,39 @@ enum class Screen(val title: String, val accent: Color) {
     Providers("Providers", AccentSlate),
     ApprovalRules("Approvals", AccentSlate),
     About("About", AccentSlate),
+}
+
+/**
+ * First frame while the core attaches (SQLite open, plugin scan, MCP
+ * handshake). The attach runs on Dispatchers.IO in MainActivity; showing a
+ * dedicated screen keeps the main thread free instead of freezing on a cold
+ * start. An attach failure is shown with a retry, never a blank app.
+ */
+@Composable
+fun AstridBoot(error: String?, onRetry: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(32.dp),
+        ) {
+            if (error == null) {
+                CircularProgressIndicator(color = AccentOrange)
+                Spacer(Modifier.height(20.dp))
+                Text("Astrid is waking up…", color = TextPrimary, fontSize = 16.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("loading the local core", color = TextMuted, fontSize = 13.sp)
+            } else {
+                Text("Astrid could not start", color = Danger, fontSize = 18.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(error, color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(20.dp))
+                Button(onClick = onRetry) { Text("Try again") }
+            }
+        }
+    }
 }
 
 @Composable

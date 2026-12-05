@@ -263,7 +263,7 @@ impl ToolRegistry {
         });
         for spec in hooks.specs_for(&HookEvent::PreToolUse, name) {
             let spec = with_timeout_floor(&spec, hook_timeout_ms);
-            let decision = run_hook(&spec, &hook_payload).await;
+            let decision = run_hook(&spec, &hook_payload, Some(&ctx.session_id)).await;
             let (label, blocked) = match &decision {
                 HookDecision::Allow => ("allow".to_string(), None),
                 HookDecision::Block { reason } => ("block".to_string(), Some(reason.clone())),
@@ -299,6 +299,7 @@ impl ToolRegistry {
                 tracing::info!(tool = name, %reason, "permission gate denied tool");
                 let labeled = format!("[gate: {}] {reason}", gate_decision.label());
                 emit_refused(ctx, &call_id, name, &labeled).await;
+                fire_permission_denied(ctx, hooks, name, risk, &labeled, hook_timeout_ms).await;
                 return Err(Error::ToolRefused {
                     tool: name.to_string(),
                     reason: labeled,
@@ -312,6 +313,32 @@ impl ToolRegistry {
                     }
                 }
                 let details = serde_json::to_string(&details_value).unwrap_or_default();
+                // PermissionRequest hooks run BEFORE the popup. A Block is a
+                // denial, exactly like a gate deny.
+                let request_payload = json!({
+                    "session_id": ctx.session_id,
+                    "turn_id": ctx.turn_id,
+                    "tool": name,
+                    "risk": risk.as_str(),
+                    "args": redacted,
+                    "reason": ask_reason,
+                });
+                if let Some(reason) = run_tool_hooks(
+                    ctx,
+                    hooks,
+                    HookEvent::PermissionRequest,
+                    name,
+                    &request_payload,
+                    hook_timeout_ms,
+                )
+                .await
+                {
+                    let labeled = format!("[hook: block] {reason}");
+                    emit_refused(ctx, &call_id, name, &labeled).await;
+                    fire_permission_denied(ctx, hooks, name, risk, &labeled, hook_timeout_ms)
+                        .await;
+                    return Err(Error::HookBlocked(reason));
+                }
                 let approval_id = new_id("approval");
                 emit(
                     ctx,
@@ -334,6 +361,15 @@ impl ToolRegistry {
                 if !approved {
                     tracing::info!(tool = name, "approval denied");
                     emit_refused(ctx, &call_id, name, "approval denied").await;
+                    fire_permission_denied(
+                        ctx,
+                        hooks,
+                        name,
+                        risk,
+                        "approval denied",
+                        hook_timeout_ms,
+                    )
+                    .await;
                     return Err(Error::ToolRefused {
                         tool: name.to_string(),
                         reason: "approval denied".to_string(),
@@ -369,7 +405,7 @@ impl ToolRegistry {
                 });
                 for spec in hooks.specs_for(&HookEvent::PostToolUse, name) {
                     let spec = with_timeout_floor(&spec, hook_timeout_ms);
-                    let decision = run_hook(&spec, &post_payload).await;
+                    let decision = run_hook(&spec, &post_payload, Some(&ctx.session_id)).await;
                     emit(
                         ctx,
                         Event::HookFired {
@@ -402,7 +438,7 @@ impl ToolRegistry {
                 });
                 for spec in hooks.specs_for(&HookEvent::PostToolUseFailure, name) {
                     let spec = with_timeout_floor(&spec, hook_timeout_ms);
-                    let decision = run_hook(&spec, &fail_payload).await;
+                    let decision = run_hook(&spec, &fail_payload, Some(&ctx.session_id)).await;
                     emit(
                         ctx,
                         Event::HookFired {
@@ -445,6 +481,64 @@ async fn emit_refused(ctx: &ToolCtx, call_id: &str, tool: &str, reason: &str) {
             tool: tool.to_string(),
             reason: reason.to_string(),
         },
+    )
+    .await;
+}
+
+/// Run every hook registered for `event`/`tool`, emit a `hook.fired` receipt
+/// per script, and return the first Block reason (None = not blocked).
+async fn run_tool_hooks(
+    ctx: &ToolCtx,
+    hooks: &HookRegistry,
+    event: HookEvent,
+    tool: &str,
+    payload: &Value,
+    hook_timeout_ms: u64,
+) -> Option<String> {
+    let mut block = None;
+    for spec in hooks.specs_for(&event, tool) {
+        let spec = with_timeout_floor(&spec, hook_timeout_ms);
+        let decision = run_hook(&spec, payload, Some(&ctx.session_id)).await;
+        emit(
+            ctx,
+            Event::HookFired {
+                event: event.as_str().to_string(),
+                script: spec.command.clone(),
+                decision: decision_label(&decision),
+            },
+        )
+        .await;
+        if block.is_none() {
+            if let HookDecision::Block { reason } = decision {
+                block = Some(reason);
+            }
+        }
+    }
+    block
+}
+
+async fn fire_permission_denied(
+    ctx: &ToolCtx,
+    hooks: &HookRegistry,
+    tool: &str,
+    risk: Risk,
+    reason: &str,
+    hook_timeout_ms: u64,
+) {
+    let payload = json!({
+        "session_id": ctx.session_id,
+        "turn_id": ctx.turn_id,
+        "tool": tool,
+        "risk": risk.as_str(),
+        "reason": reason,
+    });
+    let _ = run_tool_hooks(
+        ctx,
+        hooks,
+        HookEvent::PermissionDenied,
+        tool,
+        &payload,
+        hook_timeout_ms,
     )
     .await;
 }

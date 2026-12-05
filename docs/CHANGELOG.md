@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased — OpenHands backend
+
+- **Backend switch**: `[agent] backend = "openhands"` replaces the native turn
+  loop with an OpenHands agent server (`astrid-openhands` REST bridge). The
+  server owns tools, skills, MCP servers and plugins; Astrid keeps the TUI,
+  event log, memory, hooks and receipts. See `docs/OPENHANDS-BACKEND.md`.
+- **Config**: `AgentConfig.backend` (`native` default, `openhands`), new
+  `[openhands]` section (server URL, env-var names for the session and LLM
+  keys, model, workspace, tools, skills, plugins, MCP pass-through, timeout,
+  poll interval, max iterations, confirmation policy). `AgentConfig.skills` is
+  now `Vec<PathBuf>`.
+- **Event mapping**: OpenHands `MessageEvent`/`ActionEvent`/`ObservationEvent`/
+  `AgentErrorEvent`/`ConversationErrorEvent` map onto Astrid events;
+  `/tools`, `/skills`, `/mcp`, `/plugins` and `/providers` report that
+  OpenHands owns those surfaces, and the TUI rail says so.
+- **Doctor**: `astrid doctor` probes `GET /server_info` with the session key in
+  OpenHands mode and reports a missing env var instead of a native MCP check.
+- Tests: `astrid-openhands` mock-server integration (create → send → poll →
+  map); full workspace green.
+
+## Unreleased — repository review fixes
+
+- **Security**: the shell sandbox guard rejects absolute paths, `..`, `~`, `$PWD`, `$(…)` and backtick escapes, and resolves symlinks before the containment check; pipe-to-shell detection also covers python/perl/ruby/node; plugin and MCP tool risk can be raised by config but never lowered below High; provider keys are runtime-only (`serde(skip)`, redacted `Debug`) and never accepted from `config.toml`.
+- **Reliability**: an SSE stream that ends without `[DONE]` fails the turn instead of returning partial text as final; MCP pending requests are dropped on EOF, send failure and timeout; `remember` upserts by topic+kind; model-supplied recall `k` is clamped to 50; web-fetch redirects are bounded to 3 hops and http/https.
+- **FFI/UI**: agents, skills, plugins, MCP report, memories, rung health and the permission profile read from caches instead of the core mutex; core attach, `setProvider` and approval resolution run off the Android main thread, with a boot/retry screen instead of a frozen first frame.
+- **Honesty**: `TurnOutcome::AwaitingApproval` removed (approvals surface as `ApprovalRequested`); the hook catalog is 9 wired events (`PreCompact` removed) and the docs now match.
+- **TUI**: `/mcp` and `/plugins` findings are single-line (the rail wrapped `\n` into "livedemo").
+- Tests: full Rust workspace green.
+
 ## 0.2.2 (versionCode 2020) — Build 2: streaming core + providers
 
 Build 2 turns the streaming surface into observability and closes the audit's documented gaps. Plan: `docs/BUILD-2-PLAN.md` (reconstructed in-tree — the original was lost to the Build 1 rollback).

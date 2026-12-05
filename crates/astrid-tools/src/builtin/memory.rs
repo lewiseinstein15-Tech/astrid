@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use super::{opt_str, opt_usize, req_str};
 
 const DEFAULT_RECALL_K: usize = 5;
+/// A model-supplied `k` must not turn recall into a full-corpus dump.
+const MAX_RECALL_K: usize = 50;
 
 pub struct MemRememberTool;
 
@@ -74,7 +76,7 @@ impl Tool for MemRecallTool {
         let query = req_str(self.name(), args, "query")?;
         let k = opt_usize(self.name(), args, "k")?
             .unwrap_or(DEFAULT_RECALL_K)
-            .max(1);
+            .clamp(1, MAX_RECALL_K);
         let hits = ctx.memory.recall(&query, k)?;
         if hits.is_empty() {
             return Ok(ToolOutput {

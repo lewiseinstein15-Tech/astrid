@@ -16,7 +16,7 @@
 
 mod store;
 
-use astrid::session::{HeadlessApproval, Session, TurnReport};
+use astrid::session::{Session, TurnReport};
 use astrid_core::config::{AstridConfig, Profile, ProviderConfig, ProvidersConfig};
 use astrid_core::envelope::RadarEnvelope;
 use astrid_core::events::{Event, NarrationKind, TurnOutcome};
@@ -366,6 +366,68 @@ fn spawn_stream_pump(
     });
 }
 
+fn agent_records(session: &Session) -> Vec<AgentRecord> {
+    session
+        .roster
+        .agents()
+        .iter()
+        .map(|a| AgentRecord {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            division: a.division.clone(),
+            role: a.role.clone(),
+            capabilities: a.capabilities.clone(),
+        })
+        .collect()
+}
+
+fn skill_records(session: &Session) -> Vec<SkillRecord> {
+    session
+        .skills
+        .list()
+        .into_iter()
+        .map(|s| SkillRecord {
+            name: s.name,
+            description: s.description,
+            when_to_use: s.when_to_use,
+        })
+        .collect()
+}
+
+fn plugin_records(session: &Session) -> Vec<PluginRecord> {
+    let mut out: Vec<PluginRecord> = session
+        .plugin_names
+        .iter()
+        .map(|n| PluginRecord {
+            name: n.clone(),
+            problem: None,
+        })
+        .collect();
+    out.extend(
+        session
+            .plugin_problems
+            .iter()
+            .map(|p| PluginRecord {
+                name: p.clone(),
+                problem: Some(p.clone()),
+            }),
+    );
+    out
+}
+
+fn memory_records(pages: Vec<PageSummary>) -> Vec<MemoryPageRecord> {
+    pages
+        .into_iter()
+        .map(|p| MemoryPageRecord {
+            id: p.id,
+            title: p.title,
+            kind: p.kind,
+            forgotten: p.forgotten,
+            updated_at: p.updated_at,
+        })
+        .collect()
+}
+
 struct Core {
     rt: tokio::runtime::Runtime,
     session: Arc<Session>,
@@ -418,6 +480,17 @@ pub struct Bridge {
     /// got 30 s slides back. Production keeps 30 s (with_core), tests keep
     /// the value they constructed the bridge with.
     first_token_timeout_secs: u64,
+    /// UI getters read these snapshots WITHOUT the core mutex. The turn loop
+    /// holds that mutex for the whole turn, so a locking getter called from
+    /// the Compose poll would park for minutes (and ANR the main thread).
+    /// Updated at attach and after every turn / memory mutation.
+    profile_cache: Mutex<Profile>,
+    rung_health_cache: Mutex<Vec<RungHealthRecord>>,
+    agents_cache: Mutex<Vec<AgentRecord>>,
+    skills_cache: Mutex<Vec<SkillRecord>>,
+    mcp_report_cache: Mutex<Vec<String>>,
+    plugins_cache: Mutex<Vec<PluginRecord>>,
+    memories_cache: Mutex<Vec<MemoryPageRecord>>,
 }
 
 /// The waiting turn-loop approval, for the live popup (phase 5.1).
@@ -494,7 +567,6 @@ fn event_row(event: &Event) -> Option<(String, String)> {
             "turn.completed".into(),
             format!("{turn_id}: {} via {provider}", outcome_label(outcome)),
         )),
-        _ => Some(("event".into(), format!("{event:?}"))),
     }
 }
 
@@ -502,7 +574,6 @@ fn outcome_label(outcome: &TurnOutcome) -> &'static str {
     match outcome {
         TurnOutcome::Completed => "completed",
         TurnOutcome::CompletedFastPath => "fast path",
-        TurnOutcome::AwaitingApproval => "awaiting approval",
         TurnOutcome::Cancelled => "cancelled",
         TurnOutcome::Failed(_) => "failed",
         TurnOutcome::Unverified => "unverified",
@@ -645,6 +716,13 @@ impl Bridge {
             turn_cancel: Mutex::new(None),
             current_run: new_id("run"),
             first_token_timeout_secs: 30,
+            profile_cache: Mutex::new(Profile::Auto),
+            rung_health_cache: Mutex::new(Vec::new()),
+            agents_cache: Mutex::new(Vec::new()),
+            skills_cache: Mutex::new(Vec::new()),
+            mcp_report_cache: Mutex::new(Vec::new()),
+            plugins_cache: Mutex::new(Vec::new()),
+            memories_cache: Mutex::new(Vec::new()),
         }
     }
 
@@ -673,6 +751,13 @@ impl Bridge {
             turn_cancel: Mutex::new(None),
             current_run,
             first_token_timeout_secs: 30,
+            profile_cache: Mutex::new(Profile::Auto),
+            rung_health_cache: Mutex::new(Vec::new()),
+            agents_cache: Mutex::new(Vec::new()),
+            skills_cache: Mutex::new(Vec::new()),
+            mcp_report_cache: Mutex::new(Vec::new()),
+            plugins_cache: Mutex::new(Vec::new()),
+            memories_cache: Mutex::new(Vec::new()),
         })
     }
 
@@ -713,6 +798,13 @@ impl Bridge {
             turn_cancel: Mutex::new(None),
             current_run,
             first_token_timeout_secs: first_token_timeout_secs.max(1),
+            profile_cache: Mutex::new(Profile::Auto),
+            rung_health_cache: Mutex::new(Vec::new()),
+            agents_cache: Mutex::new(Vec::new()),
+            skills_cache: Mutex::new(Vec::new()),
+            mcp_report_cache: Mutex::new(Vec::new()),
+            plugins_cache: Mutex::new(Vec::new()),
+            memories_cache: Mutex::new(Vec::new()),
         };
         bridge.attach_core_with_timeout(PathBuf::from(data_dir), first_token_timeout_secs)?;
         Ok(bridge)
@@ -755,8 +847,11 @@ impl Bridge {
     }
 
     pub fn permissions_profile(&self) -> String {
-        self.with_core_ref(|core| core.session.cfg.permissions.as_str().to_string())
-            .unwrap_or_else(|| "readonly (core not attached)".into())
+        self.profile_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_str()
+            .to_string()
     }
 
     // ---- event log ------------------------------------------------------
@@ -881,6 +976,7 @@ impl Bridge {
                 .rt
                 .block_on(core.session.turn(&text))
                 .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
+            self.refresh_turn_caches(core);
             Ok((
                 report.answer.unwrap_or_default(),
                 report.provider,
@@ -958,35 +1054,43 @@ impl Bridge {
 
     pub fn remember(&self, topic: String, body: String) -> Result<String, BridgeError> {
         let id = self.core_call(|core| {
-            core.session
+            let id = core
+                .session
                 .memory
                 .remember(&topic, &body, "note")
-                .map_err(|e| BridgeError::Io { msg: e.to_string() })
+                .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
+            *self
+                .memories_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                memory_records(core.session.memory.list_pages());
+            Ok(id)
         })??;
         self.append_event("memory.remember".into(), format!("{topic}: {}", body.chars().take(60).collect::<String>()))?;
         Ok(id)
     }
 
     pub fn memories(&self) -> Result<Vec<MemoryPageRecord>, BridgeError> {
-        let pages: Vec<PageSummary> = self.core_call(|core| core.session.memory.list_pages())?;
-        Ok(pages
-            .into_iter()
-            .map(|p| MemoryPageRecord {
-                id: p.id,
-                title: p.title,
-                kind: p.kind,
-                forgotten: p.forgotten,
-                updated_at: p.updated_at,
-            })
-            .collect())
+        Ok(self
+            .memories_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     pub fn forget_memory(&self, id: String) -> Result<bool, BridgeError> {
         let ok = self.core_call(|core| {
-            core.session
+            let ok = core
+                .session
                 .memory
                 .forget(&id, "removed from the Android UI")
-                .is_ok()
+                .is_ok();
+            *self
+                .memories_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                memory_records(core.session.memory.list_pages());
+            ok
         })?;
         self.append_event("memory.forget".into(), id.clone())?;
         Ok(ok)
@@ -995,60 +1099,38 @@ impl Bridge {
     // ---- workforce (compiled-in roster + skills catalog) -------------------
 
     pub fn agents(&self) -> Result<Vec<AgentRecord>, BridgeError> {
-        self.core_call(|core| {
-            core.session
-                .roster
-                .agents()
-                .iter()
-                .map(|a| AgentRecord {
-                    id: a.id.clone(),
-                    name: a.name.clone(),
-                    division: a.division.clone(),
-                    role: a.role.clone(),
-                    capabilities: a.capabilities.clone(),
-                })
-                .collect()
-        })
+        Ok(self
+            .agents_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     pub fn skills(&self) -> Result<Vec<SkillRecord>, BridgeError> {
-        self.core_call(|core| {
-            core.session
-                .skills
-                .list()
-                .into_iter()
-                .map(|s| SkillRecord {
-                    name: s.name,
-                    description: s.description,
-                    when_to_use: s.when_to_use,
-                })
-                .collect()
-        })
+        Ok(self
+            .skills_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     /// Plugins found by the manifest scan; entries with a `problem` are the
     /// manifests that failed to load — visible, never silent.
     pub fn plugins(&self) -> Result<Vec<PluginRecord>, BridgeError> {
-        self.core_call(|core| {
-            let mut out: Vec<PluginRecord> = core
-                .session
-                .plugin_names
-                .iter()
-                .map(|n| PluginRecord { name: n.clone(), problem: None })
-                .collect();
-            out.extend(
-                core.session
-                    .plugin_problems
-                    .iter()
-                    .map(|p| PluginRecord { name: p.clone(), problem: Some(p.clone()) }),
-            );
-            out
-        })
+        Ok(self
+            .plugins_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     /// The MCP connection report lines the session recorded at startup.
     pub fn mcp_report(&self) -> Result<Vec<String>, BridgeError> {
-        self.core_call(|core| core.session.mcp_report.clone())
+        Ok(self
+            .mcp_report_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     // ---- connectors (state persisted here; intents launched by Android) ----
@@ -1154,13 +1236,37 @@ impl Bridge {
         if self.store.is_none() {
             return Err(BridgeError::NoStore);
         }
+        // The user typed this command: Auto/Full treat that as the approval
+        // for the High-risk class, while the RiskGuard still asks for the
+        // five destructive patterns. ReadOnly is the one profile that must
+        // refuse outright.
+        let profile = *self
+            .profile_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if profile == Profile::ReadOnly {
+            let reason =
+                "readonly profile allows safe tools only; shell_run is high risk".to_string();
+            let _ = self.append_event("shell.refused".into(), format!("shell_run: {reason}"));
+            return Ok(ShellCommandRecord {
+                outcome: "refused".into(),
+                output: String::new(),
+                approval_id: String::new(),
+                reason,
+            });
+        }
         let decision = astrid_tools::RiskGuard::refine(
             "shell_run",
             &serde_json::json!({ "command": command.clone() }),
         );
-        let sandbox = self
-            .with_core_ref(|core| core.sandbox.clone())
-            .ok_or(BridgeError::NoCore)?;
+        // Cached at attach: a turn holds the core mutex, and this path is
+        // reachable while it does.
+        let sandbox = PathBuf::from(
+            self.sandbox_str
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        );
         match decision {
             GateDecision::Deny(reason) => {
                 let _ = self.append_event("shell.refused".into(), format!("shell_run: {reason}"));
@@ -1236,9 +1342,12 @@ impl Bridge {
                     "shell.approved".into(),
                     format!("shell_run: {command}"),
                 );
-                let sandbox = self
-                    .with_core_ref(|core| core.sandbox.clone())
-                    .ok_or(BridgeError::NoCore)?;
+                let sandbox = PathBuf::from(
+                    self.sandbox_str
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                );
                 if let Err(reason) =
                     astrid_tools::gate::shell_sandbox_guard(&command, &sandbox)
                 {
@@ -1253,9 +1362,15 @@ impl Bridge {
                 }
                 self.run_shell_in_sandbox(command)
             }
-            _ => Err(BridgeError::Io {
-                msg: "no such pending shell approval".into(),
-            }),
+            other => {
+                // A stale id must not discard the real pending request.
+                if other.is_some() {
+                    *self.pending_shell.lock().unwrap_or_else(|e| e.into_inner()) = other;
+                }
+                Err(BridgeError::Io {
+                    msg: "no such pending shell approval".into(),
+                })
+            }
         }
     }
 
@@ -1413,19 +1528,11 @@ impl Bridge {
     /// ProviderLadder::health_snapshot). Goes through the core mutex — the
     /// live ladder lives on the session.
     pub fn rung_health(&self) -> Result<Vec<RungHealthRecord>, BridgeError> {
-        let snapshot = self.core_call(|core| {
-            core.rt
-                .block_on(core.session.ladder.health_snapshot())
-        })?;
-        Ok(snapshot
-            .into_iter()
-            .map(|h| RungHealthRecord {
-                id: h.id,
-                consecutive_failures: h.consecutive_failures,
-                cooldown_secs: h.cooldown_secs,
-                last_error: h.last_error,
-            })
-            .collect())
+        Ok(self
+            .rung_health_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     /// The effective ladder in try-order (Settings > Providers renders and
@@ -1701,14 +1808,6 @@ impl Bridge {
         Ok(f(core))
     }
 
-    fn with_core_ref<R>(&self, f: impl FnOnce(&Core) -> R) -> Option<R> {
-        let guard = self.core.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(f)
-    }
-
-    /// Non-blocking variant for UI polling paths: try_recv only (no
-    /// block_on, no runtime driving), skipped entirely while a turn holds
-    /// the core mutex. Costs ~0ms; a driving drain never runs here.
     fn drain_audit_quick(&self) {
         let store = match self.store.as_ref() {
             Some(s) => s.clone(),
@@ -1835,10 +1934,6 @@ impl Bridge {
         )? {
             if let Ok(pcfg) = serde_json::from_str::<ProviderCfg>(&json) {
                 if !pcfg.base_url.is_empty() {
-                    if !pcfg.api_key.is_empty() {
-                        // keyRef discipline: config holds the env-var NAME.
-                        std::env::set_var("ASTRID_PROVIDER_KEY", &pcfg.api_key);
-                    }
                     cfg.providers = ProvidersConfig {
                         ladder: Vec::new(), // the effective order is set below
                         local_only: false,
@@ -1848,8 +1943,13 @@ impl Bridge {
                             ProviderConfig {
                                 base_url: Some(pcfg.base_url.clone()),
                                 model: (!pcfg.model.is_empty()).then_some(pcfg.model.clone()),
-                                key_ref: (!pcfg.api_key.is_empty())
-                                    .then(|| "ASTRID_PROVIDER_KEY".to_string()),
+                                // The key goes straight to the provider. It is
+                                // never placed in the process environment,
+                                // where shell/plugin/MCP/hook children could
+                                // read it.
+                                key_ref: None,
+                                key: (!pcfg.api_key.is_empty())
+                                    .then(|| pcfg.api_key.clone()),
                                 // Build 2 fix: the configured tool protocol
                                 // MUST survive the rebuild — it was
                                 // hardcoded None here, so set_provider_
@@ -1897,6 +1997,26 @@ impl Bridge {
         ))
         .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
 
+        // Snapshot everything the UI polls. Computed before the core is
+        // published, then written while holding the core lock so the lock
+        // order is always core → cache.
+        let profile = session.cfg.permissions;
+        let agents = agent_records(&session);
+        let skills = skill_records(&session);
+        let plugins = plugin_records(&session);
+        let mcp_report = session.mcp_report.clone();
+        let memories = memory_records(session.memory.list_pages());
+        let health: Vec<RungHealthRecord> = rt
+            .block_on(session.ladder.health_snapshot())
+            .into_iter()
+            .map(|h| RungHealthRecord {
+                id: h.id,
+                consecutive_failures: h.consecutive_failures,
+                cooldown_secs: h.cooldown_secs,
+                last_error: h.last_error,
+            })
+            .collect();
+
         // 0.1.6.2: the stream pump gets its OWN broadcast cursor (receivers
         // clone independently); it fills the ring the UI polls. Started here
         // so it lives exactly as long as the runtime.
@@ -1922,10 +2042,8 @@ impl Bridge {
 
         // The event receiver lives on the Core and is drained synchronously
         // (drain_audit): after every turn and before every audit read.
-        *self
-            .core
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Core {
+        let mut core_guard = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        *core_guard = Some(Core {
             rt,
             session,
             data_dir,
@@ -1933,7 +2051,61 @@ impl Bridge {
             sandbox,
             stream_ring: self.stream_ring.clone(),
         });
+        *self
+            .profile_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = profile;
+        *self
+            .rung_health_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = health;
+        *self
+            .agents_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = agents;
+        *self
+            .skills_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = skills;
+        *self
+            .mcp_report_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = mcp_report;
+        *self
+            .plugins_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = plugins;
+        *self
+            .memories_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = memories;
+        drop(core_guard);
         Ok(())
+    }
+
+    /// Refresh the turn-varying snapshots. Called with the core lock already
+    /// held (inside `core_call`), so the lock order stays core → cache.
+    fn refresh_turn_caches(&self, core: &Core) {
+        let health: Vec<RungHealthRecord> = core
+            .rt
+            .block_on(core.session.ladder.health_snapshot())
+            .into_iter()
+            .map(|h| RungHealthRecord {
+                id: h.id,
+                consecutive_failures: h.consecutive_failures,
+                cooldown_secs: h.cooldown_secs,
+                last_error: h.last_error,
+            })
+            .collect();
+        *self
+            .rung_health_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = health;
+        *self
+            .memories_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            memory_records(core.session.memory.list_pages());
     }
 }
 
@@ -1946,7 +2118,7 @@ mod stream_ring_tests {
     #[test]
     fn poll_json_drains_since_and_reports_next() {
         let ring = StreamRing::default();
-        let a = ring.push("{\"type\":\"narration\",\"text\":\"one\"}".into());
+        let _ = ring.push("{\"type\":\"narration\",\"text\":\"one\"}".into());
         let _b = ring.push("{\"type\":\"narration\",\"text\":\"two\"}".into());
         let out = ring.poll_json(0);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -2225,6 +2397,41 @@ mod tests {
         assert!(!agents.is_empty(), "bundled roster must be non-empty");
         let skills = b.skills().expect("skills");
         assert!(!skills.is_empty(), "bundled skills must be non-empty");
+    }
+
+    #[test]
+    fn ui_getters_read_caches_without_a_core() {
+        let b = Bridge::new();
+        assert_eq!(b.permissions_profile(), Profile::Auto.as_str());
+        assert!(b.agents().unwrap().is_empty());
+        assert!(b.skills().unwrap().is_empty());
+        assert!(b.plugins().unwrap().is_empty());
+        assert!(b.mcp_report().unwrap().is_empty());
+        assert!(b.memories().unwrap().is_empty());
+        assert!(b.rung_health().unwrap().is_empty());
+    }
+
+    #[test]
+    fn memory_cache_updates_after_remember_and_forget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let b = Bridge::with_core(db, data).expect("bridge with core");
+        let id = b
+            .remember("deploy note".into(), "the body".into())
+            .expect("remember");
+        assert!(
+            b.memories().unwrap().iter().any(|m| m.id == id),
+            "the cache must see the new page"
+        );
+        assert!(b.forget_memory(id.clone()).expect("forget"));
+        let page = b
+            .memories()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == id)
+            .expect("page still listed");
+        assert!(page.forgotten, "the cache must see the tombstone");
     }
 
     #[test]

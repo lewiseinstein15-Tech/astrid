@@ -176,7 +176,7 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
         SectionLabel("YOUR OWN OPENAI-COMPATIBLE RUNG", AccentSlate)
         FormField("Provider name", name, tag = "provider/name") { name = it }
         FormField("Base URL", baseUrl, tag = "provider/url") { baseUrl = it }
-        FormField("API key (stored app-private, injected as an env var)", apiKey, tag = "provider/key") { apiKey = it }
+        FormField("API key (stored app-private; never in config.toml or the environment)", apiKey, tag = "provider/key") { apiKey = it }
         FormField("Model ID", modelId, tag = "provider/model") { modelId = it }
         if (saved != null && saved.baseUrl.isNotEmpty()) {
             Card {
@@ -188,20 +188,27 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
             }
         }
         FilledButton("Save provider", AccentSlate, tag = "provider/save") {
-            runCatching {
-                bridge.setProvider(
-                    name = name.trim(),
-                    baseUrl = baseUrl.trim(),
-                    apiKey = apiKey.trim(),
-                    model = modelId.trim(),
-                )
-            }.onSuccess {
-                result = "Saved — your rung is on the ladder (real order below); " +
-                    "the built-in free rungs answer first unless you reorder."
-                runCatching { bridge.appendEvent("provider.saved", name.trim()) }
-                rungs = runCatching { bridge.ladderRungs() }.getOrDefault(rungs)
-            }.onFailure { e ->
-                result = "Save failed: ${e.message}"
+            // setProvider persists, then REBUILDS the core (SQLite + MCP):
+            // keep it off the main thread.
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        bridge.setProvider(
+                            name = name.trim(),
+                            baseUrl = baseUrl.trim(),
+                            apiKey = apiKey.trim(),
+                            model = modelId.trim(),
+                        )
+                    }
+                }
+                saved.onSuccess {
+                    result = "Saved — your rung is on the ladder (real order below); " +
+                        "the built-in free rungs answer first unless you reorder."
+                    runCatching { bridge.appendEvent("provider.saved", name.trim()) }
+                    rungs = runCatching { bridge.ladderRungs() }.getOrDefault(rungs)
+                }.onFailure { e ->
+                    result = "Save failed: ${e.message}"
+                }
             }
         }
         result?.let {

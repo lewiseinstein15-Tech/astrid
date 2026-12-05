@@ -143,6 +143,7 @@ dependencies = [
  "astrid-core",
  "astrid-mcp",
  "astrid-memory",
+ "astrid-openhands",
  "astrid-providers",
  "astrid-tools",
  "astrid-tui",
@@ -222,6 +223,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "astrid-openhands"
+version = "0.1.0"
+dependencies = [
+ "astrid-core",
+ "reqwest",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 

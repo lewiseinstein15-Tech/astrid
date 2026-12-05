@@ -13,8 +13,9 @@ pub mod kernel;
 pub mod registry;
 
 pub use config::{
-    AstridConfig, BUILTIN_LADDER, HooksConfig, McpConfig, McpServerConfig, PluginsConfig, Profile,
-    ProviderConfig, ProvidersConfig, TuiConfig,
+    AgentBackend, AgentConfig, AstridConfig, HooksConfig, McpConfig, McpServerConfig,
+    OpenHandsConfig, PluginsConfig, Profile, ProviderConfig, ProvidersConfig, TuiConfig,
+    BUILTIN_LADDER,
 };
 pub use envelope::{
     redact_payload, redact_text, Channel, RadarEnvelope, Visibility,

@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, Mutex};
 const COOLDOWN_AFTER_FAILURES: u32 = 3;
 /// Default cooldown length when the provider sent no usable Retry-After.
 const COOLDOWN_SECS: u64 = 30;
+/// Never let a hostile/buggy `Retry-After` cool a rung for longer than this.
+const MAX_COOLDOWN_SECS: u64 = 300;
 
 #[derive(Debug, Clone)]
 pub struct AttemptRecord {
@@ -116,7 +118,10 @@ fn parse_retry_after(error: &str) -> Option<Duration> {
         .chars()
         .take_while(|c| c.is_ascii_digit())
         .collect();
-    digits.parse::<u64>().ok().map(Duration::from_secs)
+    digits
+        .parse::<u64>()
+        .ok()
+        .map(|s| Duration::from_secs(s.min(MAX_COOLDOWN_SECS)))
 }
 
 impl ProviderLadder {
@@ -178,7 +183,11 @@ impl ProviderLadder {
             let p = pc.expect("checked above");
             let base_url = p.base_url.clone().expect("checked above");
             let model = p.model.clone().expect("checked above");
-            let key = resolve_key(&p.key_ref);
+            let key = p
+                .key
+                .clone()
+                .filter(|k| !k.is_empty())
+                .or_else(|| resolve_key(&p.key_ref));
             let protocol = p
                 .protocol
                 .as_deref()
@@ -587,6 +596,7 @@ mod tests {
             base_url: Some(base_url.to_string()),
             model: Some("test-model".to_string()),
             key_ref: None,
+            key: None,
             protocol: None,
         }
     }
@@ -678,6 +688,7 @@ mod tests {
                 base_url: None,
                 model: Some("m".into()),
                 key_ref: None,
+                key: None,
                 protocol: None,
             },
         );
@@ -848,6 +859,7 @@ mod tests {
                 base_url: Some(base),
                 model: Some("m".into()),
                 key_ref: None,
+                key: None,
                 protocol: None,
             },
         );
@@ -880,6 +892,7 @@ mod tests {
                 base_url: Some(base),
                 model: Some("m".into()),
                 key_ref: None,
+                key: None,
                 protocol: Some("text".into()),
             },
         );
@@ -931,6 +944,7 @@ mod tests {
                 base_url: Some(base),
                 model: Some("m".into()),
                 key_ref: None,
+                key: None,
                 protocol: None,
             },
         );
@@ -997,7 +1011,7 @@ mod tests {
     #[tokio::test]
     async fn streaming_offline_serves_final_without_deltas() {
         let ladder = ProviderLadder::from_config(&empty_cfg());
-        let mut out = ladder.chat_stream(&req()).await.unwrap();
+        let out = ladder.chat_stream(&req()).await.unwrap();
         assert_eq!(out.provider_id, "offline");
         assert_eq!(out.ladder_slid, 0);
         assert_eq!(out.model_calls, 1);
@@ -1013,7 +1027,7 @@ mod tests {
         cfg.ladder = vec!["mock".into()];
         cfg.providers.insert("mock".into(), provider_cfg(&base));
         let ladder = ProviderLadder::from_config(&cfg);
-        let mut out = ladder.chat_stream(&req()).await.unwrap();
+        let out = ladder.chat_stream(&req()).await.unwrap();
         assert_eq!(out.provider_id, "offline", "failed stream must slide");
         assert_eq!(out.ladder_slid, 1);
         assert!(out.attempts[0].error.as_deref().unwrap().contains("HTTP 500"));
@@ -1029,10 +1043,10 @@ mod tests {
         cfg.providers.insert("mock".into(), provider_cfg(&base));
         let ladder = ProviderLadder::from_config(&cfg);
         for _ in 0..3 {
-            let mut out = ladder.chat_stream(&req()).await.unwrap();
+            let out = ladder.chat_stream(&req()).await.unwrap();
             assert_eq!(out.provider_id, "offline");
         }
-        let mut out = ladder.chat_stream(&req()).await.unwrap();
+        let out = ladder.chat_stream(&req()).await.unwrap();
         assert_eq!(out.attempts.len(), 2, "cooldown must skip the mock rung");
         assert!(out.attempts[0]
             .skipped_reason
@@ -1058,6 +1072,7 @@ mod tests {
                 base_url: Some("http://127.0.0.1:1/v1".into()), // nothing listens
                 model: Some("m".into()),
                 key_ref: None,
+                key: None,
                 protocol: None,
             },
         );

@@ -206,7 +206,6 @@ fn outcome_label(o: &astrid_core::TurnOutcome) -> String {
     match o {
         astrid_core::TurnOutcome::Completed => "completed".into(),
         astrid_core::TurnOutcome::CompletedFastPath => "completed-fast-path".into(),
-        astrid_core::TurnOutcome::AwaitingApproval => "awaiting-approval".into(),
         astrid_core::TurnOutcome::Cancelled => "cancelled".into(),
         astrid_core::TurnOutcome::Failed(r) => format!("failed: {r}"),
         astrid_core::TurnOutcome::Unverified => "unverified".into(),

@@ -106,7 +106,7 @@ pub fn build_registry() -> Vec<CapabilityEntry> {
             "Greetings, identity and capability questions answer deterministically — zero model calls.",
             "astrid-core::kernel", "classify", "both", STATUS_BUILT, "-", "works offline",
             &["classification_routes_correctly"], "docs/audit.md #3"),
-        entry("hook-contract", "Hook contract (10 events)", "A.10",
+        entry("hook-contract", "Hook contract (9 events)", "A.10",
             "External scripts answer by exit code (0 allow / 2 block / other warn); spawn failure fails open.",
             "astrid-core::hooks", "run_hook", "both", STATUS_BUILT, "-", "-",
             &["exit_code_contract", "spawn_failure_fails_open"], "docs/audit.md #4"),

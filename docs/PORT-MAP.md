@@ -18,7 +18,7 @@ ships no module that the binary does not load.
 | Kernel intent gate: small talk / capability questions answered with zero model calls | `astrid-core::kernel` | Deterministic regex gate; capability answers come from the live registry only |
 | Bounded tool-call recovery (alias bridge, fenced-code extraction) | turn loop recovery pass | One bounded attempt, honestly reported in the receipt trail |
 | keyRef discipline (keys referenced by env-var name, never inline) | `key_ref` in config, enforced in provider setup | No UI copy-paste path exists at all |
-| Hooks: external scripts, JSON stdin, exit-code contract | `astrid-core::hooks` | Catalog reduced to the 10 events actually fired |
+| Hooks: external scripts, JSON stdin, exit-code contract | `astrid-core::hooks` | Catalog reduced to the 9 events actually fired |
 | Honest eval harness (HumanEval-live lessons) | `astrid eval` | Per-task receipts, provider/ladder recorded, `unverified` ≠ `pass` |
 | Skills catalog with progressive disclosure | `astrid-workforce` skills | ~8 bundled curated skills vs 1,164 vendored files |
 

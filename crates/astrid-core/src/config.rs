@@ -29,7 +29,7 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderConfig {
     /// OpenAI-compatible base URL, e.g. `http://127.0.0.1:11434/v1`.
@@ -38,6 +38,13 @@ pub struct ProviderConfig {
     pub model: Option<String>,
     /// Environment-variable NAME holding the key. Never the key itself.
     pub key_ref: Option<String>,
+    /// Runtime-only key material (FFI/Android). NEVER serialized to disk and
+    /// never accepted from `config.toml`; the ladder prefers this over
+    /// `key_ref` when set. This is what lets the bridge hand the key to the
+    /// provider directly instead of parking it in the process environment,
+    /// where every child process could read it.
+    #[serde(skip)]
+    pub key: Option<String>,
     /// 0.1.6.2: tool protocol for this rung — "native" (default) or "text"
     /// for weak models that cannot emit OpenAI tool_calls. Empty/absent =
     /// native.
@@ -51,8 +58,21 @@ impl Default for ProviderConfig {
             base_url: None,
             model: None,
             key_ref: None,
+            key: None,
             protocol: None,
         }
+    }
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("key_ref", &self.key_ref)
+            .field("key", &self.key.as_ref().map(|_| "[REDACTED]"))
+            .field("protocol", &self.protocol)
+            .finish()
     }
 }
 
@@ -196,6 +216,94 @@ pub struct PluginsConfig {
     pub enabled: bool,
 }
 
+/// Which agent runtime drives a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentBackend {
+    /// Astrid's built-in loop: ladder, roster, skills, MCP client, plugins.
+    #[default]
+    Native,
+    /// An OpenHands agent server owns the loop, tools, skills, MCP and plugins.
+    Openhands,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    pub backend: AgentBackend,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            backend: AgentBackend::Native,
+        }
+    }
+}
+
+/// Connection and agent settings for the OpenHands backend. Secrets are
+/// referenced by ENV VAR NAME, never stored inline (same rule as `key_ref`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenHandsConfig {
+    /// Base URL of an OpenHands agent server, e.g. `http://127.0.0.1:3000`.
+    pub base_url: String,
+    /// Env var holding the agent-server session key (`X-Session-API-Key`).
+    pub session_api_key_env: String,
+    /// Env var holding the LLM API key passed to the server.
+    pub llm_api_key_env: String,
+    /// Optional OpenAI-compatible base URL for the LLM.
+    pub llm_base_url: Option<String>,
+    /// Model id, e.g. `openhands/deepseek-v4.1-flash`.
+    pub model: String,
+    /// Workspace the agent operates in; empty = the session's cwd.
+    pub workspace: Option<PathBuf>,
+    /// OpenHands tool class names.
+    pub tools: Vec<String>,
+    /// AgentSkills to load: each path is a `SKILL.md` or a directory holding one.
+    pub skills: Vec<PathBuf>,
+    /// Let the server load `~/.openhands/skills` automatically.
+    pub load_user_skills: bool,
+    /// MCP servers passed verbatim as `agent.mcp_config`.
+    pub mcp_servers: serde_json::Value,
+    /// Plugin sources (`github:owner/repo`, git URL, or local path).
+    pub plugins: Vec<String>,
+    /// `NeverConfirm`, `ConfirmRisky`, `AlwaysConfirm`, ...
+    pub confirmation_policy: String,
+    /// Hard cap for one turn (send → idle).
+    pub timeout_secs: u64,
+    /// Poll interval while a turn runs.
+    pub poll_interval_ms: u64,
+    /// Max agent iterations for the conversation.
+    pub max_iterations: usize,
+}
+
+impl Default for OpenHandsConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:3000".to_string(),
+            session_api_key_env: "OPENHANDS_SESSION_API_KEY".to_string(),
+            llm_api_key_env: "LLM_API_KEY".to_string(),
+            llm_base_url: None,
+            model: "gpt-5.5".to_string(),
+            workspace: None,
+            tools: vec![
+                "TerminalTool".to_string(),
+                "FileEditorTool".to_string(),
+                "TaskTrackerTool".to_string(),
+            ],
+            skills: Vec::new(),
+            load_user_skills: true,
+            mcp_servers: serde_json::json!({}),
+            plugins: Vec::new(),
+            confirmation_policy: "NeverConfirm".to_string(),
+            timeout_secs: 600,
+            poll_interval_ms: 500,
+            max_iterations: 100,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AstridConfig {
@@ -206,6 +314,10 @@ pub struct AstridConfig {
     pub max_turn_steps: usize,
     /// Prefix used in narration lines.
     pub agent_name: String,
+    /// Which agent runtime drives turns.
+    pub agent: AgentConfig,
+    /// OpenHands backend settings (used when `agent.backend = "openhands"`).
+    pub openhands: OpenHandsConfig,
     pub providers: ProvidersConfig,
     pub hooks: HooksConfig,
     pub tui: TuiConfig,
@@ -220,6 +332,8 @@ impl Default for AstridConfig {
             permissions: Profile::Auto,
             max_turn_steps: 8,
             agent_name: "Astrid".to_string(),
+            agent: AgentConfig::default(),
+            openhands: OpenHandsConfig::default(),
             providers: ProvidersConfig::default(),
             hooks: HooksConfig::default(),
             tui: TuiConfig::default(),
@@ -261,7 +375,7 @@ impl AstridConfig {
         let value: toml::Value = toml::from_str(&raw)?;
         let mut warnings = Vec::new();
         if let Some(table) = value.as_table() {
-            let known = ["data_dir", "permissions", "max_turn_steps", "agent_name", "providers", "hooks", "tui", "mcp", "plugins"];
+            let known = ["data_dir", "permissions", "max_turn_steps", "agent_name", "agent", "openhands", "providers", "hooks", "tui", "mcp", "plugins"];
             for key in table.keys() {
                 if !known.contains(&key.as_str()) {
                     warnings.push(format!("unknown config key `{key}` (ignored)"));
@@ -296,6 +410,40 @@ impl AstridConfig {
                 }
             }
         }
+        if self.agent.backend == AgentBackend::Openhands {
+            if self.openhands.base_url.trim().is_empty() {
+                return Err(Error::Config(
+                    "agent.backend = \"openhands\" requires openhands.base_url".to_string(),
+                ));
+            }
+            if self.openhands.model.trim().is_empty() {
+                return Err(Error::Config(
+                    "agent.backend = \"openhands\" requires openhands.model".to_string(),
+                ));
+            }
+            for (field, value) in [
+                ("session_api_key_env", &self.openhands.session_api_key_env),
+                ("llm_api_key_env", &self.openhands.llm_api_key_env),
+            ] {
+                let mut cs = value.chars();
+                let first_ok = cs
+                    .next()
+                    .map(|c| c.is_ascii_uppercase() || c == '_')
+                    .unwrap_or(false);
+                let rest_ok =
+                    cs.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if !first_ok || !rest_ok {
+                    return Err(Error::Config(format!(
+                        "openhands.{field} must be an ENV VAR NAME, never an inline key"
+                    )));
+                }
+            }
+            if !self.openhands.mcp_servers.is_object() {
+                return Err(Error::Config(
+                    "openhands.mcp_servers must be a table of server-name → config".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -303,6 +451,24 @@ impl AstridConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_provider_key_is_never_serialized_or_printed() {
+        let cfg = ProviderConfig {
+            base_url: Some("http://127.0.0.1:1/v1".into()),
+            key: Some("sk-secret".into()),
+            ..ProviderConfig::default()
+        };
+        let toml = toml::to_string(&cfg).unwrap();
+        assert!(!toml.contains("sk-secret"));
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("sk-secret"));
+        assert!(debug.contains("REDACTED"));
+
+        // An inline key in config.toml is ignored, never accepted.
+        let parsed: ProviderConfig = toml::from_str("key = 'sk-inline'").unwrap();
+        assert!(parsed.key.is_none());
+    }
 
     #[test]
     fn default_config_roundtrips() {

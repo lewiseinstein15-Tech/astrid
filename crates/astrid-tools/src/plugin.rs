@@ -161,7 +161,13 @@ impl Tool for PluginTool {
     }
 
     fn risk(&self) -> Risk {
-        self.risk
+        // A plugin is code execution. A manifest may raise the class, but it
+        // can never lower it below High (otherwise `risk = "safe"` would run
+        // arbitrary code with no approval).
+        match self.risk {
+            Risk::Safe | Risk::Medium => Risk::High,
+            other => other,
+        }
     }
 
     fn parameters_schema(&self) -> Value {
@@ -187,6 +193,7 @@ impl Tool for PluginTool {
 
         let child = Command::new(program)
             .args(rest)
+            .current_dir(&self.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -293,7 +300,9 @@ run = ["bash", "{dir}/run.sh"]
         let (tools, problems) = PluginTool::scan(&root);
         assert_eq!(tools.len(), 1, "only the good plugin loads");
         assert_eq!(tools[0].tool_name, "plugin_good");
-        assert_eq!(tools[0].risk(), Risk::Safe);
+        // A manifest may ask for a lower class, but a plugin is code
+        // execution: the effective risk is floored at High.
+        assert_eq!(tools[0].risk(), Risk::High);
         assert_eq!(problems.len(), 2, "broken manifests reported: {problems:?}");
 
         std::fs::remove_dir_all(&root).ok();

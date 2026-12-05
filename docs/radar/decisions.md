@@ -62,8 +62,8 @@ Operating rule taken from the radar itself (§ Operating principles): "Distingui
 
 ## A.10 Hooks, events, triggers, automation
 **Radar ask:** before/after hooks everywhere, event bus, persistence/replay, correlation.
-**Astrid status: BUILT (contract) / PARTIAL (automation).** The 10-event hook contract (`crates/astrid-core/src/hooks.rs`, TESTED 3) with exit-code semantics and fail-open; the frozen 14-event taxonomy as the internal event bus; persistence = `events` audit table + `.astrid/events.jsonl`; replay exists as the Build 1 envelope replay (BUILD 1: `replay_from`). Scheduled triggers = tasks. Condition/file/device triggers: not built.
-**Gap/next:** hook coverage is at the 10 contract events by design ("Astrid does not ship contract events it does not fire" — README principle 5).
+**Astrid status: BUILT (contract) / PARTIAL (automation).** The 9-event hook contract (`crates/astrid-core/src/hooks.rs`, TESTED 3) with exit-code semantics and fail-open; the frozen 14-event taxonomy as the internal event bus; persistence = `events` audit table + `.astrid/events.jsonl`; replay exists as the Build 1 envelope replay (BUILD 1: `replay_from`). Scheduled triggers = tasks. Condition/file/device triggers: not built.
+**Gap/next:** hook coverage is at the 9 contract events by design ("Astrid does not ship contract events it does not fire" — README principle 5).
 
 ## A.11 Scheduling
 **Radar ask:** cron, timezone-aware, persistent schedules, missed-run recovery.
@@ -130,7 +130,7 @@ Operating rule taken from the radar itself (§ Operating principles): "Distingui
 ## A.23 Linux/Desktop systems *(mapped from the in-tree radar master)*
 **Radar ask:** desktop agents, GUI automation, file/terminal agents, process management, desktop notifications, environment adapters.
 **Astrid status: PARTIAL — the desktop surface is the TUI/CLI, not a GUI agent.**
-- **BUILT:** the Rust workspace IS the Linux/desktop product: `astrid` binary (TUI default; `ask`, `eval`, `doctor` headless), themed ratatui transcript with receipt cards, streaming deltas and approval flow (`astrid-tui`, 7 palettes), hooks as real processes (10-event contract), `.astrid/events.jsonl` persistence, filesystem/terminal tool surface with confinement. All of it runs headless on Linux — this build's release cdylib, bindgen and full test suites execute on Linux in a sandbox.
+- **BUILT:** the Rust workspace IS the Linux/desktop product: `astrid` binary (TUI default; `ask`, `eval`, `doctor` headless), themed ratatui transcript with receipt cards, streaming deltas and approval flow (`astrid-tui`, 7 palettes), hooks as real processes (9-event contract), `.astrid/events.jsonl` persistence, filesystem/terminal tool surface with confinement. All of it runs headless on Linux — this build's release cdylib, bindgen and full test suites execute on Linux in a sandbox.
 - **MINIMAL:** desktop notifications — the TUI surface renders narration/approvals in-band; there is no freedesktop notification daemon integration.
 - **ABSENT:** GUI/window/accessibility automation, browser automation, package/process management, X11/Wayland adapters. Same deliberate cut as A.16 (`docs/PORT-MAP.md` Cut table).
 **Gap/next:** the honest reading of the radar ask for this project is "desktop *agent* runtime" — which is built — not "desktop *automation*" — which is cut.

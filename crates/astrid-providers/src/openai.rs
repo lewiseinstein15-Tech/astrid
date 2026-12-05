@@ -601,10 +601,13 @@ impl Provider for OpenAICompatProvider {
                 }
             }
 
-            if !done && finish_reason.is_empty() && content.is_empty() && calls.is_empty() {
+            if !done && finish_reason.is_empty() {
+                // No `[DONE]` and no finish_reason: the connection was cut
+                // mid-answer. Returning the partial text as Final would let
+                // a truncated turn look complete.
                 let _ = tx
                     .send(StreamItem::Failed(format!(
-                        "{id}: stream ended without data (connection closed early)"
+                        "{id}: stream ended before [DONE] (truncated response)"
                     )))
                     .await;
                 return;
@@ -817,6 +820,28 @@ mod tests {
         assert_eq!(call.id, "call_9");
         assert_eq!(call.name, "fs_ls");
         assert_eq!(call.arguments_json, "{\"path\":\".\"}");
+    }
+
+    #[tokio::test]
+    async fn sse_stream_without_done_is_a_failure() {
+        let events = vec![serde_json::json!({
+            "choices":[{"index":0,"delta":{"content":"partial"}}]
+        })
+        .to_string()];
+        let base = crate::test_support::spawn_sse_mock(events).await;
+        let mut out = provider(&base)
+            .chat_stream(&ChatRequest::default())
+            .await
+            .unwrap();
+        let mut failed = None;
+        while let Some(item) = out.recv().await {
+            if let StreamItem::Failed(msg) = item {
+                failed = Some(msg);
+                break;
+            }
+        }
+        let msg = failed.expect("a stream without [DONE] must fail");
+        assert!(msg.contains("[DONE]"), "got: {msg}");
     }
 
     #[tokio::test]

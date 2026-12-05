@@ -193,9 +193,8 @@ impl RadarEnvelope {
 /// honest marker. (Key blanking is [`redact_payload`]'s job — plain text has
 /// no keys to blank.)
 pub fn redact_text(text: &str) -> String {
-    const MAX: usize = 200;
-    if text.len() > MAX {
-        format!("{}…[truncated {} chars]", &text[..MAX], text.len())
+    if text.chars().count() > 200 {
+        crate::events::truncate_marked(text)
     } else {
         text.to_string()
     }
@@ -308,6 +307,13 @@ mod tests {
         let out = redact_text(&long);
         assert!(out.ends_with("[truncated 250 chars]"));
         assert!(out.len() < 250);
+    }
+
+    #[test]
+    fn redact_text_handles_multibyte_without_panicking() {
+        let out = redact_text(&"漢".repeat(250));
+        assert!(out.ends_with("[truncated 250 chars]"));
+        assert_eq!(out.chars().filter(|c| *c == '漢').count(), 200);
     }
 
     #[test]

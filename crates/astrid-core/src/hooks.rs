@@ -1,4 +1,4 @@
-//! Hook contract v1 (docs/PROTOCOLS.md §3): exactly the 10 events Astrid
+//! Hook contract v1 (docs/PROTOCOLS.md §3): exactly the 9 events Astrid
 //! fires. External scripts get JSON on stdin and answer by exit code:
 //! 0 = allow, 2 = block (stdout = reason), other = warn. Spawn errors fail
 //! open — a broken hook must not brick the runtime — and the fail-open is
@@ -11,7 +11,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
-/// The frozen hook event catalog: 10 events, all wired.
+/// The frozen hook event catalog: 9 events, all wired. (PreCompact was
+/// removed: Astrid has no compaction feature, so the event could never
+/// fire. A contract event that is never fired is a lie.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
@@ -24,10 +26,9 @@ pub enum HookEvent {
     PostToolUse,
     PostToolUseFailure,
     TurnCompleted,
-    PreCompact,
 }
 
-pub const HOOK_EVENT_COUNT: usize = 10;
+pub const HOOK_EVENT_COUNT: usize = 9;
 
 impl HookEvent {
     pub fn as_str(&self) -> &'static str {
@@ -41,7 +42,6 @@ impl HookEvent {
             HookEvent::PostToolUse => "post_tool_use",
             HookEvent::PostToolUseFailure => "post_tool_use_failure",
             HookEvent::TurnCompleted => "turn_completed",
-            HookEvent::PreCompact => "pre_compact",
         }
     }
 
@@ -56,7 +56,6 @@ impl HookEvent {
             HookEvent::PostToolUse,
             HookEvent::PostToolUseFailure,
             HookEvent::TurnCompleted,
-            HookEvent::PreCompact,
         ]
     }
 }
@@ -133,23 +132,43 @@ impl HookRegistry {
             .collect()
     }
 
+    /// Specs registered for a non-tool event (session/turn lifecycle). The
+    /// matcher is a tool-name glob, so it is ignored here.
+    pub fn specs_for_event(&self, event: &HookEvent) -> Vec<HookSpec> {
+        self.specs
+            .iter()
+            .filter(|s| s.event == *event)
+            .cloned()
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.specs.is_empty()
     }
 }
 
 /// Run one hook script: JSON payload on stdin, exit-code contract out.
-pub async fn run_hook(spec: &HookSpec, payload: &serde_json::Value) -> HookDecision {
+/// `session_id` is exported as `ASTRID_SESSION_ID` (PROTOCOLS §3).
+pub async fn run_hook(
+    spec: &HookSpec,
+    payload: &serde_json::Value,
+    session_id: Option<&str>,
+) -> HookDecision {
     let timeout_ms = spec.timeout_ms.unwrap_or(10_000);
-    let mut child = match Command::new("sh")
+    let mut command = Command::new("sh");
+    command
         .arg("-c")
         .arg(&spec.command)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .env("ASTRID_EVENT", spec.event.as_str())
-        .spawn()
-    {
+        // A timed-out hook must not keep running orphaned.
+        .kill_on_drop(true);
+    if let Some(id) = session_id {
+        command.env("ASTRID_SESSION_ID", id);
+    }
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             return HookDecision::FailOpen {
@@ -228,9 +247,9 @@ mod tests {
             timeout_ms: None,
         };
         let payload = json!({"tool": "fs_write"});
-        assert!(matches!(run_hook(&allow, &payload).await, HookDecision::Allow));
-        assert!(matches!(run_hook(&block, &payload).await, HookDecision::Block { .. }));
-        assert!(matches!(run_hook(&warn, &payload).await, HookDecision::Warn { .. }));
+        assert!(matches!(run_hook(&allow, &payload, None).await, HookDecision::Allow));
+        assert!(matches!(run_hook(&block, &payload, None).await, HookDecision::Block { .. }));
+        assert!(matches!(run_hook(&warn, &payload, None).await, HookDecision::Warn { .. }));
     }
 
     #[tokio::test]
@@ -242,6 +261,6 @@ mod tests {
             timeout_ms: None,
         };
         let payload = json!({"tool": "fs_write"});
-        assert!(matches!(run_hook(&spec, &payload).await, HookDecision::FailOpen { .. }));
+        assert!(matches!(run_hook(&spec, &payload, None).await, HookDecision::FailOpen { .. }));
     }
 }

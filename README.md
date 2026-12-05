@@ -28,7 +28,7 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
    external). High and external tools require explicit approval in the TUI.
    Filesystem tools are path-confined to the session root.
 5. **Frozen small protocols.** Five-verb memory protocol v1, 14-event receipt
-   taxonomy v1, 10-event hook catalog v1 — each versioned, each fully wired.
+   taxonomy v1, 9-event hook catalog v1 — each versioned, each fully wired.
    Astrid does not ship contract events it does not fire.
 6. **Rust only, TUI only.** No web server, no browser bundle, no Electron, no
    desktop app. The terminal is the product.
@@ -50,6 +50,10 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
   failures. See [docs/M6-WEB-AND-ANSWERS.md](docs/M6-WEB-AND-ANSWERS.md).
 * **Clean answers**: finished responses render as document-style blocks —
   headings, bullets, code, inline bold and links — instead of raw tool dumps.
+* **OpenHands backend**: `[agent] backend = "openhands"` hands the turn loop,
+  tools, skills, MCP servers and plugins to an OpenHands agent server; Astrid
+  keeps the TUI, memory, hooks and receipts. See
+  [docs/OPENHANDS-BACKEND.md](docs/OPENHANDS-BACKEND.md).
 * **Seven palettes**: `midnight`, `nordic`, `ember`, `catppuccin`,
   `tokyonight`, `rosepine`, `everforest` — one hue per role (user, assistant,
   narration kinds, tool families, approvals), receipt hues pairwise-distinct
@@ -67,6 +71,7 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
 | `astrid-providers` | Provider ladder with SSE streaming, OpenAI-compatible client, deterministic offline fallback |
 | `astrid-tools` | Tool registry, risk ladder, permission gate, path confinement, builtins, manifest plugins |
 | `astrid-mcp` | MCP stdio client: server handshake, tool discovery, adapters behind the receipt pipeline |
+| `astrid-openhands` | REST bridge to an OpenHands agent server (backend replacement) |
 | `astrid-tui` | Themed ratatui surface: streaming transcript, receipt cards, narration, approvals |
 | `astrid` | The binary: composition root, agent turn loop, eval harness |
 
@@ -116,7 +121,7 @@ astrid doctor                          # config, memory, providers, hooks health
 
 v0.1.0 — core runtime complete and hermetic-test green: agent turn loop,
 five-verb memory, curated toolset, permission gates, provider ladder,
-hooks (10 wired events), receipts/event log, TUI, offline agent, eval harness.
+hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness.
 Roadmap (v0.2+): MCP client, dream-cycle consolidation, multi-agent delegation.
 
 ## License

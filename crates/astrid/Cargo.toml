@@ -19,6 +19,7 @@ astrid-providers = { workspace = true }
 astrid-tools = { workspace = true }
 astrid-tui = { workspace = true }
 astrid-mcp = { workspace = true }
+astrid-openhands = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -35,7 +35,6 @@ pub enum TurnOutcome {
     Completed,
     /// Zero model calls (small talk / capability question).
     CompletedFastPath,
-    AwaitingApproval,
     Cancelled,
     Failed(String),
     Unverified,
@@ -103,6 +102,19 @@ pub enum Event {
     },
 }
 
+/// Truncate a string at 200 CHARS (never bytes) with the honest marker.
+/// Tool args are untrusted UTF-8: slicing at byte 200 would panic when the
+/// boundary lands inside a multi-byte character.
+pub(crate) fn truncate_marked(s: &str) -> String {
+    const MAX: usize = 200;
+    let cut = s
+        .char_indices()
+        .nth(MAX)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    format!("{}…[truncated {} chars]", &s[..cut], s.chars().count())
+}
+
 /// Argument redaction: truncate long strings, blank key-like fields.
 pub fn redact_args(args: &serde_json::Value) -> serde_json::Value {
     const MAX: usize = 200;
@@ -116,8 +128,8 @@ pub fn redact_args(args: &serde_json::Value) -> serde_json::Value {
             serde_json::Value::String(s) => {
                 if key_like {
                     serde_json::Value::String("[REDACTED]".into())
-                } else if s.len() > MAX {
-                    serde_json::Value::String(format!("{}…[truncated {} chars]", &s[..MAX], s.len()))
+                } else if s.chars().count() > MAX {
+                    serde_json::Value::String(truncate_marked(s))
                 } else {
                     v.clone()
                 }
@@ -155,6 +167,17 @@ mod tests {
         let content = out["content"].as_str().unwrap();
         assert!(content.ends_with("[truncated 300 chars]"));
         assert_eq!(out["path"], "/tmp/x");
+    }
+
+    #[test]
+    fn redaction_truncates_multibyte_text_without_panicking() {
+        // 300 two-byte chars: byte 200 is inside a character. The old
+        // byte-slice panicked on this exact input.
+        let args = json!({ "content": "é".repeat(300) });
+        let out = redact_args(&args);
+        let content = out["content"].as_str().unwrap();
+        assert!(content.ends_with("[truncated 300 chars]"));
+        assert_eq!(content.chars().filter(|c| *c == 'é').count(), 200);
     }
 
     #[test]

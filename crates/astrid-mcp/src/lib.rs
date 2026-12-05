@@ -125,7 +125,15 @@ impl McpClient {
                             let _ = tx.send(v);
                         }
                     }
-                    _ => return, // EOF or error: child is gone
+                    _ => {
+                        // EOF/error: the child is gone. Drop every waiter so
+                        // callers fail immediately instead of waiting out
+                        // the full request timeout.
+                        if let Ok(mut p) = reader_pending.lock() {
+                            p.clear();
+                        }
+                        return;
+                    }
                 }
             }
         });
@@ -189,6 +197,7 @@ impl McpClient {
             .await
             .is_err()
         {
+            self.forget_pending(id);
             return Err(Error::Other(format!(
                 "mcp `{}`: server process is gone",
                 self.server
@@ -198,17 +207,21 @@ impl McpClient {
         let response = match tokio::time::timeout(self.timeout, rx).await {
             Ok(Ok(v)) => v,
             Ok(Err(_)) => {
+                self.forget_pending(id);
                 return Err(Error::Other(format!(
                     "mcp `{}`: {method} dropped before answering",
                     self.server
-                )))
+                )));
             }
             Err(_) => {
+                // The late reply (if any) has no waiter; drop the entry so
+                // the map does not grow for the life of the session.
+                self.forget_pending(id);
                 return Err(Error::Other(format!(
                     "mcp `{}`: {method} timed out after {}ms",
                     self.server,
                     self.timeout.as_millis()
-                )))
+                )));
             }
         };
 
@@ -223,6 +236,13 @@ impl McpClient {
             )));
         }
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Drop a pending entry whose caller has given up.
+    fn forget_pending(&self, id: u64) {
+        if let Ok(mut guard) = self.pending.lock() {
+            guard.remove(&id);
+        }
     }
 
     /// A notification: no id, no reply expected.
@@ -417,7 +437,12 @@ pub async fn connect_and_adapt(
 ) -> Result<(Arc<McpClient>, Vec<McpToolAdapter>)> {
     let client = Arc::new(McpClient::connect(cfg, Duration::from_millis(timeout_ms)).await?);
     let risk = match &cfg.default_risk {
-        Some(r) => parse_risk(r)?,
+        // An MCP server is external code. A config may raise the class, but
+        // it can never lower it below High.
+        Some(r) => match parse_risk(r)? {
+            Risk::Safe | Risk::Medium => Risk::High,
+            other => other,
+        },
         None => Risk::High,
     };
     let tools = client.list_tools().await?;

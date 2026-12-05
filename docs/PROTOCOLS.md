@@ -38,15 +38,15 @@ as one JSON line in `.astrid/events.jsonl`.
 | `tool.refused` | call id, tool, reason (gate, approval, confinement) |
 | `approval.requested` / `approval.resolved` | approval id, tool, finalized details / decision |
 | `hook.fired` | hook event, script, decision |
-| `turn.completed` | turn id, outcome (`completed`, `completed_fast_path`, `awaiting_approval`, `cancelled`, `failed`, `unverified`), provider, ladder_slid |
+| `turn.completed` | turn id, outcome (`completed`, `completed_fast_path`, `cancelled`, `failed`, `unverified`), provider, ladder_slid |
 
 Redaction rule: receipt args truncate strings to 200 chars and blank any key
 whose name matches `(?i)(key|token|secret|password|authorization)`.
 
-## 3. Hook contract v1 — 10 wired events
+## 3. Hook contract v1 — 9 wired events
 
 `SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PermissionRequest,
-PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted, PreCompact`
+PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted`
 
 - Registration: `.astrid/hooks.toml` → `{event, command, matcher?, timeout_ms?}`.
 - Invocation: JSON payload on stdin; environment carries `ASTRID_EVENT`,

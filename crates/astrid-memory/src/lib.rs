@@ -99,7 +99,8 @@ impl MemoryKernel {
     }
 
     /// `remember(topic, body, kind) -> PageId` — write a markdown page under
-    /// `notes/`. `kind` must be one of `note`, `reference`, `log`.
+    /// `notes/`. `kind` must be one of `note`, `reference`, `log`. Repeating a
+    /// topic of the same kind UPDATES that page instead of growing duplicates.
     pub fn remember(&self, topic: &str, body: &str, kind: &str) -> Result<String> {
         let kind = kind.trim();
         if !REMEMBER_KINDS.contains(&kind) {
@@ -112,10 +113,22 @@ impl MemoryKernel {
         if topic.is_empty() {
             return Err(Error::Memory("topic must not be empty".into()));
         }
+        let mut state = self.write_state();
+        if let Some(idx) = state.pages.iter().position(|p| {
+            !p.forgotten && p.kind == kind && p.title.eq_ignore_ascii_case(topic)
+        }) {
+            let page = &mut state.pages[idx];
+            page.body = body.to_string();
+            page.updated = ids::now_iso();
+            store::save(&self.root, page)?;
+            let id = page.id.clone();
+            let rel = page.path.clone();
+            self.sync_file(&mut state, &rel)?;
+            return Ok(id);
+        }
         let id = ids::new_id("page");
         let page = store::Page::new(&id, topic, kind, "notes", body);
         store::save(&self.root, &page)?;
-        let mut state = self.write_state();
         state.pages.push(page.clone());
         self.sync_file(&mut state, &page.path)?;
         Ok(id)
@@ -314,6 +327,27 @@ mod tests {
         let stage_names: Vec<&str> = hits[0].stages.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(stage_names, vec!["bm25", "recency", "phrase"]);
         assert!(hits[0].score > 0.0);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn remember_same_topic_updates_instead_of_duplicating() {
+        let root = temp_root("upsert");
+        let kernel = MemoryKernel::open(&root).unwrap();
+        let first = kernel.remember("Deploy key", "first body", "note").unwrap();
+        let second = kernel.remember("Deploy key", "second body", "note").unwrap();
+        assert_eq!(first, second, "same topic+kind must reuse the page id");
+        assert_eq!(kernel.page_count(), 1);
+        let hits = kernel.recall("second body", 5).unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.id == first && h.snippet.contains("second")),
+            "the page body must be the updated one"
+        );
+        // A different kind is a different page.
+        let log = kernel.remember("Deploy key", "a log entry", "log").unwrap();
+        assert_ne!(first, log);
+        assert_eq!(kernel.page_count(), 2);
         cleanup(&root);
     }
 

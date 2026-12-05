@@ -67,7 +67,7 @@ Rules that keep this graph honest:
    - malformed or missing tool calls get one bounded recovery attempt
      (alias bridge + fenced-code extraction) before the turn ends;
    - the turn ends with an honest outcome: `completed`, `completed_fast_path`,
-     `awaiting_approval`, `cancelled`, `failed(reason)`, or `unverified`.
+     `cancelled`, `failed(reason)`, or `unverified`.
 4. Every step publishes `Event`s to the **event bus** (`tokio broadcast`).
    The TUI subscribes and renders; the session also appends every event to
    `.astrid/events.jsonl` (append-only, one JSON object per line).
@@ -117,9 +117,9 @@ Markdown-first, rebuildable-from-repo, the part of Jexi's brain that worked:
 
 ## 6. Hooks (astrid-core::hooks)
 
-Astrid ships exactly the **10 hook events it fires**:
+Astrid ships exactly the **9 hook events it fires**:
 `SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PermissionRequest,
-PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted, PreCompact`.
+PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted`.
 External scripts receive JSON on stdin and answer by exit code:
 `0` = allow, `2` = block (reason on stdout), other non-zero = warn.
 Spawn errors **fail open** (documented), because a broken hook script must not
@@ -163,3 +163,17 @@ brick the runtime — that choice is printed in the receipt trail.
   receipts. A skipped check is `unverified`, never `pass`.
 - The eval harness is the honesty instrument: numbers come from runs, the run
   JSON is committed alongside any claim.
+
+## 10. OpenHands backend
+
+`[agent] backend = "openhands"` swaps the composition root's agentic layer:
+`Session::turn` calls `astrid-openhands` instead of the native loop, and the
+local `Roster`, `SkillIndex`, MCP clients and manifest plugins are skipped for
+turns. The client creates one conversation per session, sends each message
+with `run: true`, polls the event search endpoint, and maps
+`MessageEvent`/`ActionEvent`/`ObservationEvent`/`AgentErrorEvent` onto the same
+`Event` enum the TUI already renders.
+
+Config, event mapping, and the known gaps (approval bridge, streaming,
+Android env injection) live in
+[docs/OPENHANDS-BACKEND.md](docs/OPENHANDS-BACKEND.md).

@@ -25,10 +25,18 @@ impl WebFetch {
         CLIENT.get_or_init(|| {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
-                // ANY redirect is allowed: web_fetch is already External-risk
-                // and approval-gated; redirect chains must not surprise.
+                // Bound redirect chains: an approved fetch must not be
+                // walked around the network policy by an endless or
+                // scheme-changing redirect.
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    attempt.follow()
+                    let scheme = attempt.url().scheme();
+                    if attempt.previous().len() >= 3
+                        || (scheme != "http" && scheme != "https")
+                    {
+                        attempt.stop()
+                    } else {
+                        attempt.follow()
+                    }
                 }))
                 .build()
                 .expect("web_fetch client builds with valid configuration")
@@ -454,7 +462,7 @@ mod search_tests {
     use super::*;
     use std::collections::HashMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpListener;
 
     /// Serve one fixed JSON body for every request (any path), per backend.
     async fn spawn_json_mock(status_line: &'static str, body: &'static str) -> String {
