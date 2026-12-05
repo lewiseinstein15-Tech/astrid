@@ -121,6 +121,14 @@ server runs without `OH_SESSION_API_KEYS_0`; the app then sends no
 `X-Session-API-Key` header. Empty key fields keep the stored keys, so re-saving
 after editing the URL does not require retyping them.
 
+Leave **Model ID** empty to run OpenHands on the model the app already uses:
+the model, LLM key and endpoint are copied from the provider in
+`Settings → Providers` (your own provider first, else the first built-in rung,
+`kilo-auto/free`). That also sets `openhands.llm_base_url`, so the agent server
+calls that endpoint instead of its own default. Typing a model id (for example
+`openhands/claude-sonnet-4-5`) keeps your own model, key and the server's
+endpoint routing.
+
 Without the UI (debug build, adb):
 
 ```bash

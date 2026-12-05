@@ -201,7 +201,7 @@ fun OutlineButton(label: String, accent: Color, tag: String? = null, onClick: ()
 
 /** Single-line text form field with a label above. Tag sits on the field. */
 @Composable
-fun FormField(label: String, value: String, tag: String? = null, secret: Boolean = false, onValue: (String) -> Unit) {
+fun FormField(label: String, value: String, tag: String? = null, secret: Boolean = false, placeholder: String = "Type here…", onValue: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         KitText(label, TextMuted, 12, FontWeight.SemiBold)
         Box(
@@ -222,7 +222,7 @@ fun FormField(label: String, value: String, tag: String? = null, secret: Boolean
                 modifier = if (tag != null) Modifier.fillMaxWidth().testTag(tag) else Modifier.fillMaxWidth()
             )
             if (value.isEmpty()) {
-                KitText("Type here…", TextMuted, 14, FontWeight.Medium)
+                KitText(placeholder, TextMuted, 14, FontWeight.Medium)
             }
         }
     }

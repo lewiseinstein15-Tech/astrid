@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.5 (versionCode 2050) — OpenHands runs the app's model
+
+- **OpenHands uses the app's provider**: leaving **Model ID** empty in
+  Settings → Backend copies the model, LLM key and endpoint from
+  Settings → Providers (your own provider first, else the first built-in rung)
+  and sets `openhands.llm_base_url`, so the agent server calls the same model
+  the app already uses. A typed model keeps your own key and the server's
+  endpoint routing.
+- The Android switch no longer requires a model id or an LLM key when a
+  provider is configured; the error names both ways forward.
+
 ## 0.2.4 (versionCode 2040) — optional session key
 
 - **OpenHands without a key**: an agent server started without

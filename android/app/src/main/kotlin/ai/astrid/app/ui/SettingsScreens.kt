@@ -180,10 +180,15 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
 
         SectionLabel("OPENHANDS AGENT SERVER", AccentSlate)
         FormField("Base URL (the server's LAN address)", baseUrl, tag = "backend/url") { baseUrl = it }
-        FormField("Model ID", model, tag = "backend/model") { model = it }
+        FormField(
+            "Model ID (empty uses the app's provider)",
+            model,
+            tag = "backend/model",
+            placeholder = "empty = the provider model"
+        ) { model = it }
         FormField("Session key (only if the server sets OH_SESSION_API_KEYS_0)", sessionKey, tag = "backend/session-key", secret = true) { sessionKey = it }
         FormField(
-            "LLM API key (optional; empty keeps the stored key)",
+            "LLM API key (empty uses the provider's key)",
             llmKey,
             tag = "backend/llm-key",
             secret = true
@@ -208,6 +213,7 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
         Card {
             KitText(
                 "The server must be reachable from the phone (same Wi-Fi or a tunnel). " +
+                    "Model and LLM key default to the provider in Settings > Providers. " +
                     "A session key is only needed when the server sets OH_SESSION_API_KEYS_0. " +
                     "Keys are stored in app-private files with mode 0600 — never in config.toml, " +
                     "never in the environment.",

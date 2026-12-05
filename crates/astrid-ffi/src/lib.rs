@@ -742,6 +742,30 @@ fn custom_provider_cfg(
     }
 }
 
+/// The model the app itself uses: the custom provider when one is configured,
+/// else the first built-in rung in the effective ladder. Used to fill the
+/// OpenHands model and LLM key when the user leaves those fields empty.
+fn provider_defaults(bridge: &Bridge) -> Result<Option<ProviderCfg>, BridgeError> {
+    if let Some(cfg) = custom_provider_cfg(bridge)? {
+        return Ok(Some(cfg));
+    }
+    let s = bridge.store.as_ref().ok_or(BridgeError::NoStore)?;
+    let saved: Option<Vec<String>> = match map_store(s.kv_get(LADDER_KV))? {
+        Some(json) => serde_json::from_str(&json).ok(),
+        None => None,
+    };
+    Ok(ladder_order(saved, None)
+        .iter()
+        .find_map(|id| astrid_providers::builtin_rung(id))
+        .map(|rung| ProviderCfg {
+            name: rung.id.to_string(),
+            base_url: rung.base_url.to_string(),
+            api_key: String::new(),
+            model: rung.model.to_string(),
+            protocol: None,
+        }))
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct ProviderCfg {
     name: String,
@@ -946,10 +970,24 @@ impl Bridge {
             "native" => cfg.agent.backend = AgentBackend::Native,
             "openhands" | "open-hands" => {
                 let base = base_url.trim();
-                let model = model.trim();
+                // An empty model means "use the models the app uses": the
+                // model, LLM key and endpoint come from the provider in
+                // Settings > Providers (custom rung first, then the first
+                // built-in rung). A typed model keeps the user's own choices.
+                let provider = if model.trim().is_empty() {
+                    provider_defaults(self)?
+                } else {
+                    None
+                };
+                let model = match provider.as_ref() {
+                    Some(p) => p.model.trim().to_string(),
+                    None => model.trim().to_string(),
+                };
                 if base.is_empty() || model.is_empty() {
                     return Err(BridgeError::Config {
-                        msg: "OpenHands needs a base URL and a model id".into(),
+                        msg: "OpenHands needs the agent server URL and a model id \
+                              (or a provider in Settings > Providers)"
+                            .into(),
                     });
                 }
                 let secrets = dir.join("secrets");
@@ -963,10 +1001,20 @@ impl Bridge {
                 }
                 if !llm_key.trim().is_empty() {
                     write_key_file(&llm_file, llm_key.trim())?;
+                } else if let Some(key) = provider
+                    .as_ref()
+                    .map(|p| p.api_key.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                {
+                    write_key_file(&llm_file, &key)?;
                 }
                 cfg.agent.backend = AgentBackend::Openhands;
                 cfg.openhands.base_url = base.to_string();
-                cfg.openhands.model = model.to_string();
+                cfg.openhands.model = model;
+                if let Some(p) = &provider {
+                    cfg.openhands.llm_base_url = Some(p.base_url.trim().to_string())
+                        .filter(|b| !b.is_empty());
+                }
                 // Point at a file only when it exists: a dangling path would
                 // turn "no LLM key" into a hard error at conversation start.
                 cfg.openhands.session_api_key_file = session_file.exists().then_some(session_file);
@@ -2374,6 +2422,35 @@ mod tests {
             let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+
+        // An empty model means "use the app's provider": the model, key and
+        // endpoint come from Settings > Providers.
+        b.set_provider(
+            "groq".into(),
+            "https://api.groq.com/openai/v1".into(),
+            "PROVIDERKEY".into(),
+            "llama-3.1-8b-instant".into(),
+        )
+        .unwrap();
+        let info = b
+            .configure_backend(
+                "openhands".into(),
+                "http://127.0.0.1:9".into(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .unwrap();
+        assert_eq!(info.model, "llama-3.1-8b-instant");
+        assert_eq!(info.base_url, "http://127.0.0.1:9");
+        assert!(info.has_llm_key);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("secrets/openhands-llm.key")).unwrap(),
+            "PROVIDERKEY"
+        );
+        let cfg_raw = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!cfg_raw.contains("PROVIDERKEY"));
+        assert!(cfg_raw.contains("api.groq.com"));
 
         // Switching back keeps the stored keys but stops using them.
         let info = b

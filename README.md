@@ -155,14 +155,15 @@ cd android && ./gradlew assembleDebug
 
 The core lives in app-private storage (`astrid.db` + `core/config.toml`).
 Settings → Backend switches between the native agent and an OpenHands agent
-server; a session key is only needed when the server sets
+server. Leave Model ID empty to run OpenHands on the provider the app already
+uses; a session key is only needed when the server sets
 `OH_SESSION_API_KEYS_0`, keys are written to `0600` files, and the core is
 rebuilt in place. The latest debug APK is attached to
 [releases](https://github.com/lewiseinstein15-Tech/astrid/releases/latest).
 
 ## Status
 
-v0.2.4 — MCP client, plugins, web search, the OpenHands backend, and the
+v0.2.5 — MCP client, plugins, web search, the OpenHands backend, and the
 Android app are in the tree and wired. The Rust workspace is green: agent turn
 loop, five-verb memory, curated toolset, permission gates, provider ladder,
 hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness,
