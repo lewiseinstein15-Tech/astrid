@@ -1,15 +1,26 @@
 # Astrid
 
-**A TUI-native agent operating system in Rust.**
+**An agent operating system in Rust — a terminal surface and a native Android shell.**
 
-Astrid plans, acts, remembers, and proves — in a terminal. One binary, one surface:
-a keyboard-driven TUI backed by a Rust agent runtime with persistent markdown
-memory, a permission-gated tool catalog, provider failover, and a receipt for
-every tool call, so what the agent claims can be checked against what it did.
+Astrid plans, acts, remembers, and proves. One Rust runtime, two surfaces: a
+keyboard-driven TUI and a Jetpack Compose app that speaks to the same core over
+UniFFI. Persistent markdown memory, a permission-gated tool catalog, provider
+failover, and a receipt for every tool call — so what the agent claims can be
+checked against what it did.
 
 Astrid is a clean-room rebuild of the lessons learned from the Jexi OS project,
 reduced to what actually runs. The port map — what was kept, cut, and
 redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
+
+## Screenshots
+
+The Android app, rendered from the real Compose UI and Rust core:
+
+<p align="center">
+  <img src="docs/assets/screenshots/android-chat.png" width="270" alt="Chat: a streamed answer with narration and a receipt">
+  <img src="docs/assets/screenshots/android-settings.png" width="270" alt="Settings: agent runtime, approvals, capabilities, providers">
+  <img src="docs/assets/screenshots/android-backend.png" width="270" alt="Backend: switch between the native agent and an OpenHands server">
+</p>
 
 ![Astrid architecture: crate layers and the eight-gate tool pipeline](docs/assets/astrid-architecture.png)
 
@@ -25,13 +36,23 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
    `tool.completed` / `tool.failed` receipts carrying redacted args, result
    preview, duration, and risk level, persisted to an append-only event log.
 4. **Deny by default.** Tools are risk-classified (safe / medium / high /
-   external). High and external tools require explicit approval in the TUI.
-   Filesystem tools are path-confined to the session root.
+   external). High and external tools require explicit approval in the TUI or
+   the phone popup. Filesystem tools are path-confined to the session root.
 5. **Frozen small protocols.** Five-verb memory protocol v1, 14-event receipt
    taxonomy v1, 9-event hook catalog v1 — each versioned, each fully wired.
    Astrid does not ship contract events it does not fire.
-6. **Rust only, TUI only.** No web server, no browser bundle, no Electron, no
-   desktop app. The terminal is the product.
+6. **Rust core, native shells.** No web server, no browser bundle, no Electron.
+   The terminal is one product; the Android app is the other, and both drive
+   the same runtime.
+
+## Surfaces
+
+* **TUI** — the default `astrid` binary: themed transcript, narration, receipt
+  cards, approval prompts, `/theme`, `/tools`, `/skills`, `/mcp`.
+* **Android** — Jetpack Compose app over UniFFI: chat, live turn, tool cards,
+  approvals, memory, skills, scheduler, settings. See [Android app](#android-app).
+* **Headless** — `astrid ask "…"`, `astrid eval --tasks eval/tasks.json`,
+  `astrid doctor`.
 
 ## Agent OS surface (M5)
 
@@ -52,14 +73,12 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
   headings, bullets, code, inline bold and links — instead of raw tool dumps.
 * **OpenHands backend**: `[agent] backend = "openhands"` hands the turn loop,
   tools, skills, MCP servers and plugins to an OpenHands agent server; Astrid
-  keeps the TUI, memory, hooks and receipts. See
-  [docs/OPENHANDS-BACKEND.md](docs/OPENHANDS-BACKEND.md).
+  keeps the TUI, memory, hooks and receipts. The Android app switches it from
+  Settings → Backend. See [docs/OPENHANDS-BACKEND.md](docs/OPENHANDS-BACKEND.md).
 * **Seven palettes**: `midnight`, `nordic`, `ember`, `catppuccin`,
   `tokyonight`, `rosepine`, `everforest` — one hue per role (user, assistant,
   narration kinds, tool families, approvals), receipt hues pairwise-distinct
-  in every theme (test-enforced). `/theme <name>` switches live; the same
-  palette object drives the planned Android shell (M3 role mapping). Compare
-  them in [palette-demo.html](../astrid-demo/palette-demo.html).
+  in every theme (test-enforced). `/theme <name>` switches live.
 
 ## Crates
 
@@ -73,6 +92,7 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
 | `astrid-mcp` | MCP stdio client: server handshake, tool discovery, adapters behind the receipt pipeline |
 | `astrid-openhands` | REST bridge to an OpenHands agent server (backend replacement) |
 | `astrid-tui` | Themed ratatui surface: streaming transcript, receipt cards, narration, approvals |
+| `astrid-ffi` | UniFFI `Bridge`: the API the Android app calls (core, settings, stream ring, audit) |
 | `astrid` | The binary: composition root, agent turn loop, eval harness |
 
 ## Quick start
@@ -80,7 +100,7 @@ redesigned, and why — is [docs/PORT-MAP.md](docs/PORT-MAP.md).
 Requires Rust 1.75+ (`rustup` install is fine).
 
 ```bash
-git clone https://github.com/astrid-os/astrid
+git clone https://github.com/lewiseinstein15-Tech/astrid
 cd astrid
 cargo build --release
 ./target/release/astrid            # launches the TUI
@@ -105,9 +125,10 @@ model = "llama-3.1-8b-instant"
 key_ref = "GROQ_API_KEY"        # env var NAME — never paste the key itself
 ```
 
-Keys are only ever referenced by environment-variable name (`key_ref`).
-Without any provider, Astrid still runs: the deterministic offline agent answers
-with narration, tool receipts, and a turn-end row, and labels itself as offline.
+Keys are only ever referenced by environment-variable name (`key_ref`) or, on
+Android, by an app-private `0600` key file. Without any provider, Astrid still
+runs: the deterministic offline agent answers with narration, tool receipts,
+and a turn-end row, and labels itself as offline.
 
 **CLI modes** (same binary, no TTY needed):
 
@@ -117,12 +138,35 @@ astrid eval --tasks eval/tasks.json    # honest task harness, JSON report
 astrid doctor                          # config, memory, providers, hooks health
 ```
 
+## Android app
+
+The app targets arm64 Android 15+ (minSdk 35, targetSdk 36) and ships the Rust
+core as `libastrid_ffi.so`; the Kotlin side is Compose only.
+
+```bash
+# native core for the phone
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang
+cargo build --release --target aarch64-linux-android -p astrid-ffi
+cp target/aarch64-linux-android/release/libastrid_ffi.so android/app/src/main/jniLibs/arm64-v8a/
+
+cd android && ./gradlew assembleDebug
+# app/build/outputs/apk/debug/app-debug.apk
+```
+
+The core lives in app-private storage (`astrid.db` + `core/config.toml`).
+Settings → Backend switches between the native agent and an OpenHands agent
+server; session and LLM keys are written to `0600` files and the core is
+rebuilt in place. The latest debug APK is attached to
+[releases](https://github.com/lewiseinstein15-Tech/astrid/releases/latest).
+
 ## Status
 
-v0.1.0 — core runtime complete and hermetic-test green: agent turn loop,
-five-verb memory, curated toolset, permission gates, provider ladder,
-hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness.
-Roadmap (v0.2+): MCP client, dream-cycle consolidation, multi-agent delegation.
+v0.2.3 — MCP client, plugins, web search, the OpenHands backend, and the
+Android app are in the tree and wired. The Rust workspace is green: agent turn
+loop, five-verb memory, curated toolset, permission gates, provider ladder,
+hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness,
+UniFFI bridge, and the Compose shell. Roadmap: dream-cycle consolidation,
+multi-agent delegation, signed release builds.
 
 ## License
 
