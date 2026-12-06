@@ -184,8 +184,8 @@ rebuilt in place. The latest debug APK is attached to
 
 ## Status
 
-v0.2.6 — MCP client, plugins, web search, the OpenHands backend, on-device
-tiny models, and the Android app are in the tree and wired. The Rust workspace is green: agent turn
+v0.2.7 — MCP client, plugins, web search, the OpenHands backend, on-device
+tiny models that answer in markdown, and the Android app are in the tree and wired. The Rust workspace is green: agent turn
 loop, five-verb memory, curated toolset, permission gates, provider ladder,
 hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness,
 UniFFI bridge, and the Compose shell. Roadmap: dream-cycle consolidation,

@@ -22,6 +22,11 @@
   script looks for the unversioned name); then
   `cargo build --release --target aarch64-linux-android -p astrid-ffi` and copy
   into `android/app/src/main/jniLibs/arm64-v8a/`.
+- NDK 29 (`ndk;29.0.14206865`) is installed; `rustup target add
+  aarch64-linux-android` is needed once per toolchain. `/workspace` is tight:
+  `target/debug` passes 20 GB, so delete it before an arm64 build. The arm64
+  build bakes in `VERSION` via `build.rs` — bump the file, rebuild, then
+  `assembleDebug`, or the Chat card and the APK disagree.
 - `cargo fmt` and `cargo clippy` components are not installed; do not assume them.
 
 ## Layout

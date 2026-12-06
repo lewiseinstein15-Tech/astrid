@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — on-device model quality
+## 0.2.7 (versionCode 2070) — on-device model quality
 
 - **Answers read as answers.** Model replies are markdown (`**bold**`,
   headings, lists, quotes, fenced code, links) and were painted raw, asterisks
