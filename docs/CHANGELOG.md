@@ -13,6 +13,10 @@
 - Once installed the rung is `on-device`: tried **first** in the ladder, marked
   `ON THIS PHONE`, and it speaks the **text tool protocol** (one JSON block per
   reply), because a 360M–0.5B model cannot emit OpenAI `tool_calls`.
+- The rung **streams tokens**: the ladder commits on a rung's first stream
+  item, so the local engine forwards each decoded fragment instead of one late
+  reply — text appears as it is generated, and a long answer no longer trips
+  the first-token timeout.
 - Works offline end to end: no provider key, no network permission needed for
   the turn itself. The TUI gets the same rung via `[providers.local]`
   (`model_path`, `tokenizer_path`, `n_ctx`, `max_tokens`, `temperature`).

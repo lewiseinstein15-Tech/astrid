@@ -44,9 +44,10 @@ class InstallAndRunEvidenceTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
 
-    /** Screenshots land next to the delivered APK so the user can see them. */
-    private val shots =
-        File("/home/z/my-project/download/screenshots")
+    /** Screenshots land in the module's build dir; override with -Dastrid.shots. */
+    private val shots = File(
+        System.getProperty("astrid.shots") ?: "build/screenshots"
+    ).apply { mkdirs() }
 
     private val bridge get() = AstridBridge.bridge
 
