@@ -33,6 +33,8 @@
 - `crates/astrid-mcp` — MCP stdio client.
 - `crates/astrid-openhands` — REST bridge to an OpenHands agent server; used
   when `agent.backend = "openhands"` (see `docs/OPENHANDS-BACKEND.md`).
+- `crates/astrid-local-llm` — on-device GGUF inference (candle, pure Rust, no
+  C++ toolchain). Catalog + ChatML prompts + streaming decode.
 - `crates/astrid-ffi` — UniFFI `Bridge` consumed by Android.
 - `android/` — Jetpack Compose app.
 
@@ -44,5 +46,20 @@
 - Shell commands run with cwd inside the sandbox. `gate::shell_sandbox_guard`
   rejects absolute/`..`/`~`/`$PWD`/substitution escapes and resolves symlinks.
 - The hook catalog has 9 wired events (`HOOK_EVENT_COUNT`); docs must match.
+- On-device models: `[providers.local]` in `config.toml` (`model_path`,
+  `tokenizer_path`, `n_ctx`, `max_tokens`, `temperature`). Unset paths must be
+  `skip_serializing_if = "Option::is_none"` — TOML has no null, and a written
+  `None` makes `AstridConfig::save()` fail, which stops the app from booting.
+- The `on-device` rung is prepended by `ProviderLadder::from_config` when both
+  files exist; the loop over `cfg.ladder` must skip that id or a placeholder
+  duplicate appears. It uses the TEXT tool protocol.
+- The ladder commits on a rung's FIRST stream item within
+  `first_token_timeout_secs`, so the local rung streams deltas
+  (`TextGen::generate_stream`) instead of returning one late `Final`.
+- Kotlin downloads into `bridge.localModelsDir()` (`<data_dir>/models/<id>/`);
+  that path is the core's source of truth for "installed".
+- Opt-in real-model test: `ASTRID_LOCAL_GGUF=/path/model.gguf
+  ASTRID_LOCAL_TOKENIZER=/path/tokenizer.json cargo test -p astrid-local-llm`.
+  Candle adds ~3 min to a cold build; the first turn loads the weights.
 - FFI UI getters read caches, never the core mutex. Anything that can block
   (core attach, `setProvider`, `resolveShell`) runs off the Android main thread.
