@@ -138,6 +138,15 @@ pub struct LocalModelRecord {
     pub active: bool,
 }
 
+/// Result of [`Bridge::local_test`]: the reply, how long it took, and how many
+/// tokens the model produced.
+#[derive(Debug, Clone, Record)]
+pub struct LocalTestRecord {
+    pub text: String,
+    pub ms: u64,
+    pub tokens: u64,
+}
+
 /// Build 2: provider-reported token accounting for a turn (radar §26), when
 /// the serving rung reports usage. Null = the rung does not report it.
 #[derive(Debug, Clone, Record)]
@@ -1175,6 +1184,67 @@ impl Bridge {
         self.attach_core_with_timeout(dir, self.first_token_timeout_secs)?;
         self.append_event("local.model.removed".into(), "on-device model disabled".into())?;
         self.local_models()
+    }
+
+    /// Run one short generation on the active on-device model and hand back
+    /// what it said. The Settings card uses this as a "does it work" button:
+    /// a load failure (truncated download, wrong tokenizer) becomes a visible
+    /// message instead of a silent non-answer in the chat.
+    pub fn local_test(&self, prompt: String) -> Result<LocalTestRecord, BridgeError> {
+        let dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BridgeError::NoStore)?;
+        let (cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
+        let (Some(gguf), Some(tok)) = (
+            cfg.providers.local.model_path.clone(),
+            cfg.providers.local.tokenizer_path.clone(),
+        ) else {
+            return Err(BridgeError::Config {
+                msg: "no on-device model is active — download one and tap Use".into(),
+            });
+        };
+        for (what, p) in [("model", &gguf), ("tokenizer", &tok)] {
+            if !p.is_file() {
+                return Err(BridgeError::Config {
+                    msg: format!("{what} file missing: {}", p.display()),
+                });
+            }
+        }
+        let ask = if prompt.trim().is_empty() {
+            "Say hello in one short sentence.".to_string()
+        } else {
+            prompt.trim().to_string()
+        };
+        let local = cfg.providers.local.clone();
+        let provider = astrid_providers::local::LocalProvider::new(
+            gguf,
+            tok,
+            local.n_ctx,
+            local.max_tokens.min(96),
+            local.temperature,
+        );
+        let req = astrid_providers::chat::ChatRequest {
+            system: "Answer in one short sentence.".into(),
+            messages: vec![astrid_providers::chat::ChatMessage::user(&ask)],
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| BridgeError::Config { msg: format!("runtime: {e}") })?;
+        use astrid_providers::chat::Provider as _;
+        let resp = runtime
+            .block_on(provider.chat(&req))
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        Ok(LocalTestRecord {
+            text: resp.content.unwrap_or_default().trim().to_string(),
+            ms: started.elapsed().as_millis() as u64,
+            tokens: resp.usage.map(|u| u.completion_tokens).unwrap_or(0),
+        })
     }
 
     pub fn uptime_ms(&self) -> u64 {
@@ -2640,6 +2710,38 @@ mod tests {
         assert_eq!(b.provider().unwrap().name, "");
         // Clearing twice is fine (idempotent).
         b.clear_provider().unwrap();
+    }
+
+    #[test]
+    fn local_test_explains_why_it_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        // Nothing selected yet.
+        let err = b.local_test(String::new()).unwrap_err().to_string();
+        assert!(err.contains("no on-device model is active"), "{err}");
+
+        // Selected, but the files are gone (user deleted them from a file
+        // manager): the message names the missing file, never a silent hang.
+        let models = b.local_models_dir().unwrap();
+        let folder = std::path::Path::new(&models).join("smollm2-360m");
+        std::fs::create_dir_all(&folder).unwrap();
+        let gguf = folder.join("smollm2-360m.gguf");
+        let tok = folder.join("tokenizer.json");
+        std::fs::write(&gguf, b"not a gguf").unwrap();
+        std::fs::write(&tok, b"{}").unwrap();
+        b.install_local_model(
+            "smollm2-360m".into(),
+            gguf.to_string_lossy().to_string(),
+            tok.to_string_lossy().to_string(),
+        )
+        .unwrap();
+        std::fs::remove_file(&gguf).unwrap();
+        let err = b.local_test(String::new()).unwrap_err().to_string();
+        assert!(err.contains("model file missing"), "{err}");
     }
 
     #[test]

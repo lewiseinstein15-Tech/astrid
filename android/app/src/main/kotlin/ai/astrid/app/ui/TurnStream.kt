@@ -193,7 +193,7 @@ fun LiveTurnBubble(state: TurnStreamState) {
         }
         state.toolCards.forEach { card -> ToolCardRow(card) }
         if (state.answer.isNotEmpty()) {
-            KitText(state.answer, TextPrimary, 15, FontWeight.Normal)
+            MarkdownText(state.answer, size = 15)
         }
     }
 }

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — on-device model quality
+
+- **Answers read as answers.** Model replies are markdown (`**bold**`,
+  headings, lists, quotes, fenced code, links) and were painted raw, asterisks
+  and hashes included. `ui/Markdown.kt` renders block structure and inline
+  spans in both the transcript and the live streaming bubble; streaming
+  half-written markdown degrades to literal text instead of crashing.
+- **No more looping paragraphs.** Tiny models (360M–0.5B) repeated the same
+  sentence until `max_tokens`. The local decoder now applies a repetition
+  penalty (window 96 tokens, factor 1.15) to a copy of the logits before
+  sampling, so the model's own state is untouched. A 360M model now writes a
+  coherent intro and a list instead of one paragraph five times.
+- **"Test this model" is honest.** Only the model the ladder will actually ask
+  can be tested; the button reports the real error (missing file, unreadable
+  GGUF) instead of a generic failure, and an installed-but-inactive model says
+  so. Removing a model is visible, and when the OpenHands backend is answering
+  the section says the on-device model is never asked and offers to switch back
+  to the native agent.
+- Downloads are explicit (a tap starts them, with live progress and resume),
+  and the file is read in place from app-private storage.
+
 ## 0.2.6 (versionCode 2060) — on-device models
 
 - **Tiny models that run on the phone.** Settings → Providers → *On-device

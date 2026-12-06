@@ -662,7 +662,12 @@ fun MessageRow(msg: ChatMessageRecord) {
                 .padding(12.dp)
         ) {
             Column {
-                KitText(msg.text, TextPrimary, 14, FontWeight.Medium)
+                if (isUser) {
+                    KitText(msg.text, TextPrimary, 14, FontWeight.Medium)
+                } else {
+                    // Model answers are markdown; paint them as such.
+                    MarkdownText(msg.text)
+                }
                 if (msg.files.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

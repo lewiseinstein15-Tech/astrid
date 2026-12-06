@@ -47,6 +47,12 @@ private fun sseDelta(json: String) =
 // never starting). org.json's quote() escapes quotes AND newlines.
 private fun sseContent(text: String) = sseDelta("{\"content\":${org.json.JSONObject.quote(text)}}")
 
+// Reasoning streams on a separate channel; the core turns these into
+// ThinkingDelta (DeepSeek-style `reasoning_content`). Putting them in
+// `content` would make them part of the answer.
+private fun sseReason(text: String) =
+    sseDelta("{\"reasoning_content\":${org.json.JSONObject.quote(text)}}")
+
 private fun sseFinish(reason: String) =
     "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$reason\"}]}"
 
@@ -140,7 +146,7 @@ class TurnStreamTest {
 
     /** Streamed reasoning, then a paced answer: the STEP 4 a+b+d shape. */
     private fun reasoningThenAnswer(reason: String, answer: String): List<String> =
-        reason.split(" ").map { sseContent(it) } +
+        reason.split(" ").map { sseReason(it) } +
             answer.split(" ").map { sseContent(it) } +
             sseFinish("stop")
 

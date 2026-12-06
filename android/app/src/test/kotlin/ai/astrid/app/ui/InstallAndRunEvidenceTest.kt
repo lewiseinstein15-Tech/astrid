@@ -113,10 +113,18 @@ class InstallAndRunEvidenceTest {
         // the 120s approval wait). Once the reply is rendered the header MUST
         // show "Ready". (The plan card may keep its own last step label at
         // "Working" — that is the audit stream's honest last-known state.)
-        assertTrue(
-            "the turn ended but the header never went back to Ready",
-            compose.onAllNodesWithText("Ready").fetchSemanticsNodes().isNotEmpty(),
-        )
+        //
+        // Since 0.2.6 the reply STREAMS into the live bubble, so its text can
+        // be on screen while the turn is still running and the chip still
+        // says "Working". Wait for the chip instead of racing it; a chip that
+        // never clears still fails, 60 s later.
+        try {
+            compose.waitUntil(60_000) {
+                compose.onAllNodesWithText("Ready").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            throw AssertionError("the turn ended but the header never went back to Ready", e)
+        }
         snap("${shotPrefix}_5_chip_cleared")
     }
 

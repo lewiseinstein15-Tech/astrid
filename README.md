@@ -160,8 +160,11 @@ Settings → Providers → **On-device model** downloads a tiny quantized model
 no account, no key, no network once installed. The `on-device` rung is then
 tried first in the ladder and speaks the text tool protocol. Downloads resume
 after a dropped connection and the core reads the files in place from
-app-private storage. On a laptop the TUI uses the same rung via
-`[providers.local]` in `config.toml`:
+app-private storage. The decoder applies a repetition penalty, so a 360M model
+answers instead of repeating itself, and answers render as markdown (headings,
+lists, bold, code blocks) in the transcript and while they stream. *Test this
+model* runs one real turn through the same path the ladder uses. On a laptop
+the TUI uses the same rung via `[providers.local]` in `config.toml`:
 
 ```toml
 [providers.local]

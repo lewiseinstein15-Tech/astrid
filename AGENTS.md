@@ -56,6 +56,13 @@
 - The ladder commits on a rung's FIRST stream item within
   `first_token_timeout_secs`, so the local rung streams deltas
   (`TextGen::generate_stream`) instead of returning one late `Final`.
+- The local decoder applies a repetition penalty (`REPEAT_WINDOW` 96,
+  `REPEAT_PENALTY` 1.15) to a copy of the logits before sampling. Without it a
+  360M model re-emits the same paragraph until `max_tokens`. Removing it is a
+  quality regression, not a cleanup.
+- Model answers are markdown: the transcript and the live bubble paint them
+  with `ui/Markdown.kt` (`MarkdownText`), never as raw text. `parseMarkdown` /
+  `inlineMarkdown` are pure and unit-tested in `MarkdownTest`.
 - Kotlin downloads into `bridge.localModelsDir()` (`<data_dir>/models/<id>/`);
   that path is the core's source of truth for "installed".
 - Opt-in real-model test: `ASTRID_LOCAL_GGUF=/path/model.gguf

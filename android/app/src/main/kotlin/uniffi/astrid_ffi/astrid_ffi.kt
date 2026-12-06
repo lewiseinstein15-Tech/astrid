@@ -721,6 +721,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_local_models_dir(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_local_test(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_mcp_report(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_memories(
@@ -876,6 +878,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_local_models(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_local_models_dir(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_local_test(`ptr`: Long,`prompt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_mcp_report(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1133,6 +1137,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_local_models_dir() and 0xFFFF) != 16093) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_local_test() and 0xFFFF) != 25129) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_mcp_report() and 0xFFFF) != 45558) {
@@ -1753,6 +1760,14 @@ public interface BridgeInterface {
      * what is on disk. Kotlin downloads into `<this>/<model id>/`.
      */
     fun `localModelsDir`(): kotlin.String
+    
+    /**
+     * Run one short generation on the active on-device model and hand back
+     * what it said. The Settings card uses this as a "does it work" button:
+     * a load failure (truncated download, wrong tokenizer) becomes a visible
+     * message instead of a silent non-answer in the chat.
+     */
+    fun `localTest`(`prompt`: kotlin.String): LocalTestRecord
     
     /**
      * The MCP connection report lines the session recorded at startup.
@@ -2421,6 +2436,27 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_local_models_dir(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Run one short generation on the active on-device model and hand back
+     * what it said. The Settings card uses this as a "does it work" button:
+     * a load failure (truncated download, wrong tokenizer) becomes a visible
+     * message instead of a silent non-answer in the chat.
+     */
+    @Throws(BridgeException::class)override fun `localTest`(`prompt`: kotlin.String): LocalTestRecord {
+            return FfiConverterTypeLocalTestRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_local_test(
+        it,
+        
+        FfiConverterString.lower(`prompt`),_status)
 }
     }
     )
@@ -3807,6 +3843,53 @@ public object FfiConverterTypeLocalModelRecord: FfiConverterRustBuffer<LocalMode
             FfiConverterString.write(value.`tokenizerUrl`, buf)
             FfiConverterBoolean.write(value.`installed`, buf)
             FfiConverterBoolean.write(value.`active`, buf)
+    }
+}
+
+
+
+/**
+ * Result of [`Bridge::local_test`]: the reply, how long it took, and how many
+ * tokens the model produced.
+ */
+data class LocalTestRecord (
+    var `text`: kotlin.String
+    , 
+    var `ms`: kotlin.ULong
+    , 
+    var `tokens`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLocalTestRecord: FfiConverterRustBuffer<LocalTestRecord> {
+    override fun read(buf: ByteBuffer): LocalTestRecord {
+        return LocalTestRecord(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LocalTestRecord) = (
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterULong.allocationSize(value.`ms`) +
+            FfiConverterULong.allocationSize(value.`tokens`)
+    )
+
+    override fun write(value: LocalTestRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterULong.write(value.`ms`, buf)
+            FfiConverterULong.write(value.`tokens`, buf)
     }
 }
 

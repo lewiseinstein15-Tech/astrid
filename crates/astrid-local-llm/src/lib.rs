@@ -5,7 +5,7 @@
 //! are 270–490 MB and need no network once installed.
 
 use candle_core::quantized::gguf_file;
-use candle_core::{Device, Tensor};
+use candle_core::{DType, Device, Tensor};
 use candle_transformers::generation::LogitsProcessor;
 use candle_transformers::models::{quantized_llama, quantized_qwen2};
 use std::fs::File;
@@ -23,6 +23,12 @@ pub struct CatalogEntry {
     /// One line for the settings card.
     pub note: &'static str,
 }
+
+/// Repetition control for tiny models: tokens seen in the last N steps are
+/// pushed down by this factor before sampling. Without it a 360M model emits
+/// the same paragraph until `max_tokens`.
+const REPEAT_WINDOW: usize = 96;
+const REPEAT_PENALTY: f32 = 1.15;
 
 /// Tiny Apache-2.0 instruction models with open downloads (no account).
 pub const CATALOG: &[CatalogEntry] = &[
@@ -152,6 +158,24 @@ fn cut_at_stop(text: &str) -> &str {
     &text[..end]
 }
 
+/// Push down every token in `recent` before sampling. Applied to a copy of the
+/// logits so the model's own state is untouched.
+fn penalised(
+    logits: &Tensor,
+    recent: &std::collections::VecDeque<u32>,
+) -> astrid_core::Result<Tensor> {
+    let mut values = logits
+        .to_dtype(DType::F32)
+        .and_then(|t| t.to_vec1::<f32>())
+        .map_err(|e| err("logits to f32", e))?;
+    for &token in recent {
+        if let Some(v) = values.get_mut(token as usize) {
+            *v = if *v > 0.0 { *v / REPEAT_PENALTY } else { *v * REPEAT_PENALTY };
+        }
+    }
+    Tensor::from_vec(values, logits.dims(), &Device::Cpu).map_err(|e| err("penalised logits", e))
+}
+
 fn err(context: &str, e: impl std::fmt::Display) -> astrid_core::Error {
     astrid_core::Error::Provider(format!("{context}: {e}"))
 }
@@ -263,10 +287,23 @@ impl TextGen for LocalEngine {
         let mut emitted = String::new();
         let mut pos = ids.len();
         let mut logits = logits;
+        // A 360M model repeats a phrase forever without a penalty: tokens
+        // already in this window are pushed down before sampling.
+        let mut recent: std::collections::VecDeque<u32> = ids
+            .iter()
+            .copied()
+            .skip(ids.len().saturating_sub(REPEAT_WINDOW))
+            .collect();
         for _ in 0..max_new {
-            let token = sampler.sample(&logits).map_err(|e| err("sample", e))?;
+            let token = sampler
+                .sample(&penalised(&logits, &recent)?)
+                .map_err(|e| err("sample", e))?;
             if self.stop_ids.contains(&token) {
                 break;
+            }
+            recent.push_back(token);
+            if recent.len() > REPEAT_WINDOW {
+                recent.pop_front();
             }
             out_ids.push(token);
             // Stream the stable prefix. A trailing replacement char means the
