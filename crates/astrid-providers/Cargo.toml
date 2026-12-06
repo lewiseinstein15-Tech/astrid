@@ -6,7 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 description.workspace = true
 
+[features]
+# On-device GGUF inference (candle). On by default so the app, the TUI and the
+# tests all see the same ladder; a build without a model file costs nothing.
+default = ["local-llm"]
+local-llm = ["dep:astrid-local-llm"]
+
 [dependencies]
+astrid-local-llm = { workspace = true, optional = true }
 futures-util.workspace = true
 astrid-core = { workspace = true }
 async-trait = { workspace = true }

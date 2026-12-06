@@ -713,7 +713,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_ingest_upload(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_install_local_model(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_ladder_rungs(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_local_models(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_local_models_dir(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_mcp_report(
     ): Int
@@ -742,6 +748,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_record_photo(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_remember(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_remove_local_model(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_replay_envelopes(
     ): Int
@@ -861,7 +869,13 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_ingest_upload(`ptr`: Long,`name`: RustBuffer.ByValue,`srcPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_install_local_model(`ptr`: Long,`id`: RustBuffer.ByValue,`ggufPath`: RustBuffer.ByValue,`tokenizerPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_ladder_rungs(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_local_models(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_local_models_dir(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_mcp_report(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -890,6 +904,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_record_photo(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_remember(`ptr`: Long,`topic`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_remove_local_model(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_replay_envelopes(`ptr`: Long,`since`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1107,7 +1123,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_ingest_upload() and 0xFFFF) != 3819) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_install_local_model() and 0xFFFF) != 65086) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_ladder_rungs() and 0xFFFF) != 64837) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_local_models() and 0xFFFF) != 10107) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_local_models_dir() and 0xFFFF) != 16093) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_mcp_report() and 0xFFFF) != 45558) {
@@ -1150,6 +1175,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_remember() and 0xFFFF) != 10427) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_remove_local_model() and 0xFFFF) != 11791) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_replay_envelopes() and 0xFFFF) != 40111) {
@@ -1702,10 +1730,29 @@ public interface BridgeInterface {
     fun `ingestUpload`(`name`: kotlin.String, `srcPath`: kotlin.String): UploadRecord
     
     /**
+     * Point the ladder at a downloaded GGUF + tokenizer.json and rebuild the
+     * core. The files are read in place (a 270–490 MB copy would be wasted);
+     * the caller keeps them under the app's private data dir.
+     */
+    fun `installLocalModel`(`id`: kotlin.String, `ggufPath`: kotlin.String, `tokenizerPath`: kotlin.String): List<LocalModelRecord>
+    
+    /**
      * The effective ladder in try-order (Settings > Providers renders and
      * reorders these rows; the offline rung is always shown last).
      */
     fun `ladderRungs`(): List<LadderRungRecord>
+    
+    /**
+     * The catalog with install/active flags. Settings > Providers renders it;
+     * the download itself happens in Kotlin (progress, resume, cancel).
+     */
+    fun `localModels`(): List<LocalModelRecord>
+    
+    /**
+     * Where models must be stored so `installed` and the ladder agree with
+     * what is on disk. Kotlin downloads into `<this>/<model id>/`.
+     */
+    fun `localModelsDir`(): kotlin.String
     
     /**
      * The MCP connection report lines the session recorded at startup.
@@ -1762,6 +1809,12 @@ public interface BridgeInterface {
     fun `recordPhoto`(`path`: kotlin.String): PhotoRecord
     
     fun `remember`(`topic`: kotlin.String, `body`: kotlin.String): kotlin.String
+    
+    /**
+     * Stop using the on-device model. The files stay on disk so a later
+     * re-install is instant; Kotlin deletes them when the user removes one.
+     */
+    fun `removeLocalModel`(): List<LocalModelRecord>
     
     /**
      * Build 1 (radar-Q): replay the persisted envelopes after `since`, in
@@ -2300,6 +2353,28 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 
     
     /**
+     * Point the ladder at a downloaded GGUF + tokenizer.json and rebuild the
+     * core. The files are read in place (a 270–490 MB copy would be wasted);
+     * the caller keeps them under the app's private data dir.
+     */
+    @Throws(BridgeException::class)override fun `installLocalModel`(`id`: kotlin.String, `ggufPath`: kotlin.String, `tokenizerPath`: kotlin.String): List<LocalModelRecord> {
+            return FfiConverterSequenceTypeLocalModelRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_install_local_model(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterString.lower(`ggufPath`),
+        FfiConverterString.lower(`tokenizerPath`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The effective ladder in try-order (Settings > Providers renders and
      * reorders these rows; the offline rung is always shown last).
      */
@@ -2308,6 +2383,42 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCallWithError(BridgeException) { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_ladder_rungs(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The catalog with install/active flags. Settings > Providers renders it;
+     * the download itself happens in Kotlin (progress, resume, cancel).
+     */
+    @Throws(BridgeException::class)override fun `localModels`(): List<LocalModelRecord> {
+            return FfiConverterSequenceTypeLocalModelRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_local_models(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where models must be stored so `installed` and the ladder agree with
+     * what is on disk. Kotlin downloads into `<this>/<model id>/`.
+     */
+    @Throws(BridgeException::class)override fun `localModelsDir`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_local_models_dir(
         it,
         _status)
 }
@@ -2539,6 +2650,24 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         
         FfiConverterString.lower(`topic`),
         FfiConverterString.lower(`body`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Stop using the on-device model. The files stay on disk so a later
+     * re-install is instant; Kotlin deletes them when the user removes one.
+     */
+    @Throws(BridgeException::class)override fun `removeLocalModel`(): List<LocalModelRecord> {
+            return FfiConverterSequenceTypeLocalModelRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_remove_local_model(
+        it,
+        _status)
 }
     }
     )
@@ -3603,6 +3732,81 @@ public object FfiConverterTypeLadderRungRecord: FfiConverterRustBuffer<LadderRun
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`desc`, buf)
             FfiConverterBoolean.write(value.`builtin`, buf)
+    }
+}
+
+
+
+/**
+ * One on-device model in the catalog: what it is, how big, and whether this
+ * install already has it. `active` marks the one the ladder currently uses.
+ */
+data class LocalModelRecord (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `note`: kotlin.String
+    , 
+    var `bytes`: kotlin.ULong
+    , 
+    /**
+     * Where the app downloads the weights and the tokenizer from.
+     */
+    var `ggufUrl`: kotlin.String
+    , 
+    var `tokenizerUrl`: kotlin.String
+    , 
+    var `installed`: kotlin.Boolean
+    , 
+    var `active`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLocalModelRecord: FfiConverterRustBuffer<LocalModelRecord> {
+    override fun read(buf: ByteBuffer): LocalModelRecord {
+        return LocalModelRecord(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LocalModelRecord) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`note`) +
+            FfiConverterULong.allocationSize(value.`bytes`) +
+            FfiConverterString.allocationSize(value.`ggufUrl`) +
+            FfiConverterString.allocationSize(value.`tokenizerUrl`) +
+            FfiConverterBoolean.allocationSize(value.`installed`) +
+            FfiConverterBoolean.allocationSize(value.`active`)
+    )
+
+    override fun write(value: LocalModelRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`note`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+            FfiConverterString.write(value.`ggufUrl`, buf)
+            FfiConverterString.write(value.`tokenizerUrl`, buf)
+            FfiConverterBoolean.write(value.`installed`, buf)
+            FfiConverterBoolean.write(value.`active`, buf)
     }
 }
 
@@ -4816,6 +5020,34 @@ public object FfiConverterSequenceTypeLadderRungRecord: FfiConverterRustBuffer<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeLadderRungRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLocalModelRecord: FfiConverterRustBuffer<List<LocalModelRecord>> {
+    override fun read(buf: ByteBuffer): List<LocalModelRecord> {
+        val len = buf.getInt()
+        return List<LocalModelRecord>(len) {
+            FfiConverterTypeLocalModelRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LocalModelRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLocalModelRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LocalModelRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLocalModelRecord.write(it, buf)
         }
     }
 }

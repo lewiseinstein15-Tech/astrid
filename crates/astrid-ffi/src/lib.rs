@@ -123,6 +123,21 @@ pub struct ProviderRecord {
     pub has_key: bool,
 }
 
+/// One on-device model in the catalog: what it is, how big, and whether this
+/// install already has it. `active` marks the one the ladder currently uses.
+#[derive(Debug, Clone, Record)]
+pub struct LocalModelRecord {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub bytes: u64,
+    /// Where the app downloads the weights and the tokenizer from.
+    pub gguf_url: String,
+    pub tokenizer_url: String,
+    pub installed: bool,
+    pub active: bool,
+}
+
 /// Build 2: provider-reported token accounting for a turn (radar §26), when
 /// the serving rung reports usage. Null = the rung does not report it.
 #[derive(Debug, Clone, Record)]
@@ -678,6 +693,38 @@ const LADDER_KV: &str = "ladder.order";
 /// The effective ladder order: the saved order (Settings > Providers reorder)
 /// wins; otherwise the built-in keyless rungs first, then the user's rung.
 /// The offline rung is stripped — from_config re-appends it, always last.
+fn models_dir(b: &Bridge) -> Result<PathBuf, BridgeError> {
+    let dir = b
+        .data_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or(BridgeError::NoStore)?;
+    Ok(dir.join("models"))
+}
+
+impl Bridge {
+    fn local_model_paths(&self) -> Result<Option<(PathBuf, PathBuf)>, BridgeError> {
+        let dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BridgeError::NoStore)?;
+        let (cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
+        Ok(match (cfg.providers.local.model_path, cfg.providers.local.tokenizer_path) {
+            (Some(m), Some(t)) => Some((m, t)),
+            _ => None,
+        })
+    }
+}
+
+/// Where a catalog model's files live: `models/<id>/<id>.gguf` + `tokenizer.json`.
+fn model_files(dir: &std::path::Path, id: &str) -> (PathBuf, PathBuf) {
+    let dir = dir.join(id);
+    (dir.join(format!("{id}.gguf")), dir.join("tokenizer.json"))
+}
+
 fn ladder_order(saved: Option<Vec<String>>, custom: Option<String>) -> Vec<String> {
     let mut ladder = match saved {
         Some(v) if !v.is_empty() => v,
@@ -1031,6 +1078,103 @@ impl Bridge {
         cfg.save().map_err(|e| BridgeError::Io { msg: e.to_string() })?;
         self.attach_core_with_timeout(dir, self.first_token_timeout_secs)?;
         self.backend_info()
+    }
+
+    // ---- on-device model (tiny GGUF, runs in this process) ------------------
+
+    /// Where models must be stored so `installed` and the ladder agree with
+    /// what is on disk. Kotlin downloads into `<this>/<model id>/`.
+    pub fn local_models_dir(&self) -> Result<String, BridgeError> {
+        Ok(models_dir(self)?.display().to_string())
+    }
+
+    /// The catalog with install/active flags. Settings > Providers renders it;
+    /// the download itself happens in Kotlin (progress, resume, cancel).
+    pub fn local_models(&self) -> Result<Vec<LocalModelRecord>, BridgeError> {
+        let dir = models_dir(self)?;
+        let active = self
+            .local_model_paths()?
+            .map(|(g, _)| g)
+            .filter(|p| p.is_file());
+        Ok(astrid_local_llm::CATALOG
+            .iter()
+            .map(|e| {
+                let (gguf, tok) = model_files(&dir, e.id);
+                LocalModelRecord {
+                    id: e.id.to_string(),
+                    name: e.name.to_string(),
+                    note: e.note.to_string(),
+                    bytes: e.bytes,
+                    gguf_url: e.gguf_url.to_string(),
+                    tokenizer_url: e.tokenizer_url.to_string(),
+                    installed: gguf.is_file() && tok.is_file(),
+                    active: active.as_deref() == Some(gguf.as_path()),
+                }
+            })
+            .collect())
+    }
+
+    /// Point the ladder at a downloaded GGUF + tokenizer.json and rebuild the
+    /// core. The files are read in place (a 270–490 MB copy would be wasted);
+    /// the caller keeps them under the app's private data dir.
+    pub fn install_local_model(
+        &self,
+        id: String,
+        gguf_path: String,
+        tokenizer_path: String,
+    ) -> Result<Vec<LocalModelRecord>, BridgeError> {
+        let entry = astrid_local_llm::catalog_entry(id.trim()).ok_or_else(|| {
+            BridgeError::Config { msg: format!("unknown on-device model `{id}`") }
+        })?;
+        let gguf = PathBuf::from(gguf_path.trim());
+        let tok = PathBuf::from(tokenizer_path.trim());
+        for (what, p) in [("model", &gguf), ("tokenizer", &tok)] {
+            if !p.is_file() {
+                return Err(BridgeError::Config {
+                    msg: format!("{what} file not found: {}", p.display()),
+                });
+            }
+        }
+        let dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BridgeError::NoStore)?;
+        let (mut cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
+        cfg.data_dir = dir.clone();
+        cfg.providers.local.model_path = Some(gguf.clone());
+        cfg.providers.local.tokenizer_path = Some(tok.clone());
+        cfg.validate()
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        cfg.save().map_err(|e| BridgeError::Io { msg: e.to_string() })?;
+        self.attach_core_with_timeout(dir, self.first_token_timeout_secs)?;
+        self.append_event(
+            "local.model.installed".into(),
+            format!("{} ({})", entry.name, gguf.display()),
+        )?;
+        self.local_models()
+    }
+
+    /// Stop using the on-device model. The files stay on disk so a later
+    /// re-install is instant; Kotlin deletes them when the user removes one.
+    pub fn remove_local_model(&self) -> Result<Vec<LocalModelRecord>, BridgeError> {
+        let dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BridgeError::NoStore)?;
+        let (mut cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
+        cfg.data_dir = dir.clone();
+        cfg.providers.local.model_path = None;
+        cfg.providers.local.tokenizer_path = None;
+        cfg.validate()
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        cfg.save().map_err(|e| BridgeError::Io { msg: e.to_string() })?;
+        self.attach_core_with_timeout(dir, self.first_token_timeout_secs)?;
+        self.append_event("local.model.removed".into(), "on-device model disabled".into())?;
+        self.local_models()
     }
 
     pub fn uptime_ms(&self) -> u64 {
@@ -1737,6 +1881,10 @@ impl Bridge {
                 None => None,
             }
         };
+        let local_active = self
+            .local_model_paths()?
+            .map(|(g, t)| g.is_file() && t.is_file())
+            .unwrap_or(false);
         let mut rungs: Vec<LadderRungRecord> = ladder_order(saved, custom.as_ref().map(|c| c.name.clone()))
             .into_iter()
             .map(|id| {
@@ -1757,6 +1905,16 @@ impl Bridge {
                 LadderRungRecord { id, desc, builtin }
             })
             .collect();
+        if local_active && !rungs.iter().any(|r| r.id == astrid_providers::LOCAL_RUNG_ID) {
+            rungs.insert(
+                0,
+                LadderRungRecord {
+                    id: astrid_providers::LOCAL_RUNG_ID.to_string(),
+                    desc: "On-device model — runs on this phone, no network".to_string(),
+                    builtin: false,
+                },
+            );
+        }
         rungs.push(LadderRungRecord {
             id: "offline".to_string(),
             desc: "Local fallback agent — answers without a model, never fails".to_string(),
@@ -2138,9 +2296,11 @@ impl Bridge {
         )? {
             if let Ok(pcfg) = serde_json::from_str::<ProviderCfg>(&json) {
                 if !pcfg.base_url.is_empty() {
+                    let local = cfg.providers.local.clone();
                     cfg.providers = ProvidersConfig {
                         ladder: Vec::new(), // the effective order is set below
                         local_only: false,
+                        local,
                         first_token_timeout_secs: first_token_timeout_secs.max(1),
                         providers: [(
                             pcfg.name.clone(),

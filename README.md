@@ -87,7 +87,8 @@ The Android app, rendered from the real Compose UI and Rust core:
 | `astrid-core` | Events, receipts, config, errors, kernel intent gate, hook contract |
 | `astrid-memory` | Five-verb memory protocol, markdown-backed store, BM25-lite hybrid search |
 | `astrid-workforce` | Curated agent roster, divisions, skills discovery (`SKILL.md`) |
-| `astrid-providers` | Provider ladder with SSE streaming, OpenAI-compatible client, deterministic offline fallback |
+| `astrid-providers` | Provider ladder with SSE streaming, OpenAI-compatible client, on-device rung, deterministic offline fallback |
+| `astrid-local-llm` | Tiny GGUF models run in-process (candle, pure Rust) — phone-ready, no C++ toolchain |
 | `astrid-tools` | Tool registry, risk ladder, permission gate, path confinement, builtins, manifest plugins |
 | `astrid-mcp` | MCP stdio client: server handshake, tool discovery, adapters behind the receipt pipeline |
 | `astrid-openhands` | REST bridge to an OpenHands agent server (backend replacement) |
@@ -154,6 +155,23 @@ cd android && ./gradlew assembleDebug
 ```
 
 The core lives in app-private storage (`astrid.db` + `core/config.toml`).
+Settings → Providers → **On-device model** downloads a tiny quantized model
+(SmolLM2 360M, 271 MB, or Qwen2.5 0.5B, 491 MB) and runs it inside the app:
+no account, no key, no network once installed. The `on-device` rung is then
+tried first in the ladder and speaks the text tool protocol. Downloads resume
+after a dropped connection and the core reads the files in place from
+app-private storage. On a laptop the TUI uses the same rung via
+`[providers.local]` in `config.toml`:
+
+```toml
+[providers.local]
+model_path = "/path/to/model.gguf"
+tokenizer_path = "/path/to/tokenizer.json"
+n_ctx = 4096
+max_tokens = 512
+temperature = 0.7
+```
+
 Settings → Backend switches between the native agent and an OpenHands agent
 server. Leave Model ID empty to run OpenHands on the provider the app already
 uses; a session key is only needed when the server sets
@@ -163,8 +181,8 @@ rebuilt in place. The latest debug APK is attached to
 
 ## Status
 
-v0.2.5 — MCP client, plugins, web search, the OpenHands backend, and the
-Android app are in the tree and wired. The Rust workspace is green: agent turn
+v0.2.6 — MCP client, plugins, web search, the OpenHands backend, on-device
+tiny models, and the Android app are in the tree and wired. The Rust workspace is green: agent turn
 loop, five-verb memory, curated toolset, permission gates, provider ladder,
 hooks (9 wired events), receipts/event log, TUI, offline agent, eval harness,
 UniFFI bridge, and the Compose shell. Roadmap: dream-cycle consolidation,

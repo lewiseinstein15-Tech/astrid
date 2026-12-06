@@ -26,6 +26,8 @@ astrid-memory = { workspace = true }
 astrid-workforce = { workspace = true }
 # Built-in rung ids + the per-rung network self-test endpoints.
 astrid-providers = { path = "../astrid-providers" }
+# On-device GGUF catalog + paths (Settings > Providers > On-device model).
+astrid-local-llm = { workspace = true }
 # net_selftest (Settings > Providers > Test) makes its own reqwest calls
 # with the same rustls+webpki-roots TLS as the providers.
 reqwest = { workspace = true }

@@ -11,6 +11,7 @@ members = [
     "crates/astrid",
     "crates/astrid-ffi",
     "crates/astrid-openhands",
+    "crates/astrid-local-llm",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ astrid-tools = { path = "crates/astrid-tools" }
 astrid-tui = { path = "crates/astrid-tui" }
 astrid-mcp = { path = "crates/astrid-mcp" }
 astrid-openhands = { path = "crates/astrid-openhands" }
+astrid-local-llm = { path = "crates/astrid-local-llm" }
 
 # async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "time", "sync", "io-util"] }

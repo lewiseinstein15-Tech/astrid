@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.6 (versionCode 2060) — on-device models
+
+- **Tiny models that run on the phone.** Settings → Providers → *On-device
+  model* downloads a quantized GGUF and runs it in-process (candle, pure Rust —
+  no server, no network after install, no account):
+  - **SmolLM2 360M Instruct** (Q4_K_M, 271 MB, ~600 MB RAM)
+  - **Qwen2.5 0.5B Instruct** (Q4_K_M, 491 MB, ~1 GB RAM)
+- The download resumes after a dropped connection (`Range` + `.part` file),
+  shows live progress, and the core reads the files in place from app-private
+  storage. Removing the model frees the space.
+- Once installed the rung is `on-device`: tried **first** in the ladder, marked
+  `ON THIS PHONE`, and it speaks the **text tool protocol** (one JSON block per
+  reply), because a 360M–0.5B model cannot emit OpenAI `tool_calls`.
+- Works offline end to end: no provider key, no network permission needed for
+  the turn itself. The TUI gets the same rung via `[providers.local]`
+  (`model_path`, `tokenizer_path`, `n_ctx`, `max_tokens`, `temperature`).
+- Honest limits: best for chat, summaries and single commands; multi-step tool
+  use is unreliable at this size. Generation is CPU-bound (a few tokens per
+  second on a phone).
+
 ## 0.2.5 (versionCode 2050) — OpenHands runs the app's model
 
 - **OpenHands uses the app's provider**: leaving **Model ID** empty in

@@ -3,6 +3,8 @@
 pub mod builtin;
 pub mod chat;
 pub mod ladder;
+#[cfg(feature = "local-llm")]
+pub mod local;
 pub mod offline;
 pub mod openai;
 pub mod protocol;
@@ -11,6 +13,8 @@ pub use builtin::{builtin_provider, builtin_rung, BUILTIN_IDS};
 pub use chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamItem, ToolCall, ToolSpec, Usage};
 pub use ladder::{AttemptRecord, LadderResult, LadderStream, ProviderLadder};
 pub use offline::OfflineProvider;
+#[cfg(feature = "local-llm")]
+pub use local::{LocalProvider, LOCAL_RUNG_ID};
 pub use openai::OpenAICompatProvider;
 pub use protocol::{parse_text_tool_call, RungProtocol, TEXT_TOOL_PROTOCOL_PROMPT};
 

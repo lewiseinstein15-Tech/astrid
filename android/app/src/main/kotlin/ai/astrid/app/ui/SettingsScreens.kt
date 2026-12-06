@@ -348,6 +348,10 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
             Card { KitText(it, if (it.startsWith("Save failed")) Danger else AccentGreen, 13, FontWeight.Bold) }
         }
 
+        OnDeviceModelSection(bridge) {
+            rungs = runCatching { bridge.ladderRungs() }.getOrDefault(rungs)
+        }
+
         SectionLabel("LADDER ORDER · TRY TOP TO BOTTOM · OFFLINE LAST", AccentSlate)
         rungs.forEach { rung ->
             ListRow(
@@ -379,17 +383,28 @@ fun ProvidersScreen(bridge: Bridge, onMenu: () -> Unit) {
                         }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlineButton("Up", AccentSlate, tag = "rung/up/${rung.id}") { moveRung(rung.id, -1) }
-                    OutlineButton("Down", AccentSlate, tag = "rung/down/${rung.id}") { moveRung(rung.id, +1) }
-                    OutlineButton(
-                        if (testing == rung.id) "Testing…" else "Test",
-                        AccentOrange,
-                        tag = "rung/test/${rung.id}"
-                    ) { testRung(rung.id) }
+                if (rung.id == "on-device") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Chip("ON THIS PHONE", AccentGreen)
+                        Spacer(Modifier.size(8.dp))
+                        KitText("always tried first — no network", TextMuted, 11, FontWeight.Medium)
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlineButton("Up", AccentSlate, tag = "rung/up/${rung.id}") { moveRung(rung.id, -1) }
+                        OutlineButton("Down", AccentSlate, tag = "rung/down/${rung.id}") { moveRung(rung.id, +1) }
+                        OutlineButton(
+                            if (testing == rung.id) "Testing…" else "Test",
+                            AccentOrange,
+                            tag = "rung/test/${rung.id}"
+                        ) { testRung(rung.id) }
+                    }
                 }
             }
             reports[rung.id]?.checks?.forEach { check ->

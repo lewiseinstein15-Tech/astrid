@@ -1,0 +1,14 @@
+[package]
+name = "astrid-local-llm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+
+[dependencies]
+astrid-core = { workspace = true }
+candle-core = "0.11"
+candle-transformers = "0.11"
+tokenizers = { version = "0.23", default-features = false }
+tracing = { workspace = true }

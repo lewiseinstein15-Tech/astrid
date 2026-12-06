@@ -1,0 +1,325 @@
+//! On-device inference for tiny instruction-tuned GGUF models.
+//!
+//! Pure Rust on top of candle: no C++ toolchain, so the same code runs in the
+//! TUI on a laptop and inside `libastrid_ffi.so` on an arm64 phone. The models
+//! are 270–490 MB and need no network once installed.
+
+use candle_core::quantized::gguf_file;
+use candle_core::{Device, Tensor};
+use candle_transformers::generation::LogitsProcessor;
+use candle_transformers::models::{quantized_llama, quantized_qwen2};
+use std::fs::File;
+use std::path::Path;
+
+/// A model the app can download and run. The catalog is the single source of
+/// truth for both the FFI bridge and the Android UI.
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub bytes: u64,
+    pub gguf_url: &'static str,
+    pub tokenizer_url: &'static str,
+    /// One line for the settings card.
+    pub note: &'static str,
+}
+
+/// Tiny Apache-2.0 instruction models with open downloads (no account).
+pub const CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
+        id: "smollm2-360m",
+        name: "SmolLM2 360M Instruct",
+        bytes: 270_590_880,
+        gguf_url: "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
+        tokenizer_url: "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/tokenizer.json",
+        note: "smallest — chat and short answers, ~600 MB RAM",
+    },
+    CatalogEntry {
+        id: "qwen2.5-0.5b",
+        name: "Qwen2.5 0.5B Instruct",
+        bytes: 491_400_032,
+        gguf_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/main/tokenizer.json",
+        note: "better reasoning — ~1 GB RAM",
+    },
+];
+
+pub fn catalog_entry(id: &str) -> Option<&'static CatalogEntry> {
+    CATALOG.iter().find(|e| e.id == id)
+}
+
+/// Who authored a prompt turn. Mirrors the provider `Role` without depending
+/// on `astrid-providers` (that crate depends on this one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+/// ChatML prompt (Qwen2.5 and SmolLM2 both use it). Ends with the assistant
+/// header so the model continues the reply.
+pub fn chatml_prompt(system: &str, turns: &[(TurnRole, String)]) -> String {
+    let mut out = String::new();
+    if !system.trim().is_empty() {
+        out.push_str("<|im_start|>system\n");
+        out.push_str(system.trim());
+        out.push_str("<|im_end|>\n");
+    }
+    for (role, content) in turns {
+        let (name, body) = match role {
+            TurnRole::System => ("system", content.clone()),
+            TurnRole::User => ("user", content.clone()),
+            TurnRole::Assistant => ("assistant", content.clone()),
+            TurnRole::Tool => ("user", format!("Tool output:\n{content}")),
+        };
+        out.push_str("<|im_start|>");
+        out.push_str(name);
+        out.push('\n');
+        out.push_str(body.trim());
+        out.push_str("<|im_end|>\n");
+    }
+    out.push_str("<|im_start|>assistant\n");
+    out
+}
+
+/// One generation result with honest token accounting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GenOutput {
+    pub text: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+/// Anything that can turn a prompt into text — the real engine, or a stub in
+/// tests. The provider owns prompt building and error mapping.
+pub trait TextGen: Send {
+    fn generate(
+        &mut self,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        seed: u64,
+    ) -> astrid_core::Result<GenOutput>;
+}
+
+enum Weights {
+    Llama(quantized_llama::ModelWeights),
+    Qwen2(quantized_qwen2::ModelWeights),
+}
+
+impl Weights {
+    fn forward(&mut self, x: &Tensor, pos: usize) -> candle_core::Result<Tensor> {
+        match self {
+            Self::Llama(m) => m.forward(x, pos),
+            Self::Qwen2(m) => m.forward(x, pos),
+        }
+    }
+
+    fn clear_kv_cache(&mut self) {
+        match self {
+            Self::Llama(m) => m.clear_kv_cache(),
+            Self::Qwen2(m) => m.clear_kv_cache(),
+        }
+    }
+}
+
+fn err(context: &str, e: impl std::fmt::Display) -> astrid_core::Error {
+    astrid_core::Error::Provider(format!("{context}: {e}"))
+}
+
+/// A loaded GGUF model plus its tokenizer. Loading reads the weights into
+/// memory (~270–490 MB); generation is CPU-bound and single-threaded per call.
+pub struct LocalEngine {
+    weights: Weights,
+    tokenizer: tokenizers::Tokenizer,
+    n_ctx: usize,
+    stop_ids: Vec<u32>,
+}
+
+impl LocalEngine {
+    pub fn load(gguf: &Path, tokenizer: &Path, n_ctx: u32) -> astrid_core::Result<Self> {
+        let mut file = File::open(gguf).map_err(|e| err(&format!("open {}", gguf.display()), e))?;
+        let content =
+            gguf_file::Content::read(&mut file).map_err(|e| err("read gguf", e))?;
+        let arch = content
+            .metadata
+            .get("general.architecture")
+            .and_then(|v| v.to_string().ok().cloned())
+            .unwrap_or_default();
+        let device = Device::Cpu;
+        let weights = match arch.as_str() {
+            "qwen2" => {
+                Weights::Qwen2(
+                    quantized_qwen2::ModelWeights::from_gguf(content, &mut file, &device)
+                        .map_err(|e| err("load qwen2 weights", e))?,
+                )
+            }
+            _ => Weights::Llama(
+                quantized_llama::ModelWeights::from_gguf(content, &mut file, &device)
+                    .map_err(|e| err("load llama weights", e))?,
+            ),
+        };
+        let tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
+            .map_err(|e| err("load tokenizer", e))?;
+        let mut stop_ids = Vec::new();
+        for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end|>"] {
+            if let Some(id) = tokenizer.token_to_id(stop) {
+                stop_ids.push(id);
+            }
+        }
+        Ok(Self {
+            weights,
+            tokenizer,
+            n_ctx: n_ctx.clamp(512, 8192) as usize,
+            stop_ids,
+        })
+    }
+
+    fn encode(&self, prompt: &str) -> astrid_core::Result<Vec<u32>> {
+        let enc = self
+            .tokenizer
+            .encode(prompt, true)
+            .map_err(|e| err("tokenize", e))?;
+        Ok(enc.get_ids().to_vec())
+    }
+
+    fn decode(&self, ids: &[u32]) -> astrid_core::Result<String> {
+        self.tokenizer.decode(ids, true).map_err(|e| err("detokenize", e))
+    }
+}
+
+impl TextGen for LocalEngine {
+    fn generate(
+        &mut self,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        seed: u64,
+    ) -> astrid_core::Result<GenOutput> {
+        let mut ids = self.encode(prompt)?;
+        let max_new = max_tokens.clamp(1, 1024);
+        let budget = self.n_ctx.saturating_sub(max_new).max(64);
+        if ids.len() > budget {
+            let drop = ids.len() - budget;
+            ids.drain(..drop);
+        }
+        let prompt_tokens = ids.len() as u64;
+
+        self.weights.clear_kv_cache();
+        let logits = {
+            let input = Tensor::new(ids.as_slice(), &Device::Cpu)
+                .and_then(|t| t.unsqueeze(0))
+                .map_err(|e| err("input tensor", e))?;
+            self.weights
+                .forward(&input, 0)
+                .and_then(|t| t.squeeze(0))
+                .and_then(|t| t.squeeze(0))
+                .map_err(|e| err("forward", e))?
+        };
+
+        let temp = (temperature > 0.0).then_some(temperature as f64);
+        let mut sampler = LogitsProcessor::new(seed, temp, Some(0.9));
+        let mut out_ids: Vec<u32> = Vec::new();
+        let mut pos = ids.len();
+        let mut logits = logits;
+        for _ in 0..max_new {
+            let token = sampler.sample(&logits).map_err(|e| err("sample", e))?;
+            if self.stop_ids.contains(&token) {
+                break;
+            }
+            out_ids.push(token);
+            if pos + 1 >= self.n_ctx {
+                break;
+            }
+            let input = Tensor::new(&[token], &Device::Cpu)
+                .and_then(|t| t.unsqueeze(0))
+                .map_err(|e| err("step tensor", e))?;
+            logits = self
+                .weights
+                .forward(&input, pos)
+                .and_then(|t| t.squeeze(0))
+                .and_then(|t| t.squeeze(0))
+                .map_err(|e| err("step forward", e))?;
+            pos += 1;
+        }
+
+        let mut text = self.decode(&out_ids)?;
+        for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
+            if let Some(i) = text.find(stop) {
+                text.truncate(i);
+            }
+        }
+        Ok(GenOutput {
+            text: text.trim().to_string(),
+            prompt_tokens,
+            completion_tokens: out_ids.len() as u64,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chatml_prompt_frames_every_turn() {
+        let p = chatml_prompt(
+            "be brief",
+            &[
+                (TurnRole::User, "hi".into()),
+                (TurnRole::Assistant, "hello".into()),
+                (TurnRole::Tool, "42".into()),
+            ],
+        );
+        assert!(p.starts_with("<|im_start|>system\nbe brief<|im_end|>\n"));
+        assert!(p.contains("<|im_start|>user\nhi<|im_end|>\n"));
+        assert!(p.contains("<|im_start|>assistant\nhello<|im_end|>\n"));
+        assert!(p.contains("Tool output:\n42"));
+        assert!(p.ends_with("<|im_start|>assistant\n"));
+    }
+
+    #[test]
+    fn chatml_prompt_omits_an_empty_system() {
+        let p = chatml_prompt("  ", &[(TurnRole::User, "hi".into())]);
+        assert!(!p.contains("system"));
+    }
+
+    #[test]
+    fn catalog_ids_are_unique_and_reachable() {
+        let mut ids: Vec<_> = CATALOG.iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), CATALOG.len());
+        for entry in CATALOG {
+            assert!(entry.gguf_url.starts_with("https://huggingface.co/"));
+            assert!(entry.tokenizer_url.starts_with("https://huggingface.co/"));
+            assert!(entry.bytes > 100_000_000);
+            assert_eq!(catalog_entry(entry.id).map(|e| e.name), Some(entry.name));
+        }
+    }
+
+    /// Real end-to-end check, opt-in: set `ASTRID_LOCAL_GGUF` and
+    /// `ASTRID_LOCAL_TOKENIZER` to a downloaded model to run it.
+    #[test]
+    fn generates_from_a_real_model_when_asked() {
+        let (Ok(gguf), Ok(tok)) = (
+            std::env::var("ASTRID_LOCAL_GGUF"),
+            std::env::var("ASTRID_LOCAL_TOKENIZER"),
+        ) else {
+            return;
+        };
+        let mut engine = LocalEngine::load(Path::new(&gguf), Path::new(&tok), 2048).unwrap();
+        let out = engine
+            .generate(
+                &chatml_prompt("Answer in one short sentence.", &[(TurnRole::User, "Say hello.".into())]),
+                24,
+                0.0,
+                7,
+            )
+            .unwrap();
+        assert!(out.prompt_tokens > 0);
+        assert!(!out.text.is_empty(), "model produced no text");
+    }
+}

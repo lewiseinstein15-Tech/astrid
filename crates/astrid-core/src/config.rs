@@ -96,6 +96,60 @@ pub struct ProvidersConfig {
     /// per rung; this bounds every wait to something a user can see.
     #[serde(default = "default_first_token_timeout_secs", skip_serializing_if = "is_default_first_token_timeout_secs")]
     pub first_token_timeout_secs: u64,
+    /// 0.2.5: on-device GGUF model (tiny, offline). Absent = disabled.
+    pub local: LocalModelConfig,
+}
+
+/// On-device model settings. The app writes `model_path` and
+/// `tokenizer_path` after downloading a catalog entry; the TUI can point them
+/// at any GGUF + `tokenizer.json` pair. Everything runs in-process on the CPU.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LocalModelConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokenizer_path: Option<PathBuf>,
+    /// Context window; prompts longer than this are trimmed from the front.
+    pub n_ctx: u32,
+    /// Cap on generated tokens per reply.
+    pub max_tokens: u32,
+    pub temperature: f32,
+}
+
+fn default_local_n_ctx() -> u32 {
+    4096
+}
+
+fn default_local_max_tokens() -> u32 {
+    512
+}
+
+fn default_local_temperature() -> f32 {
+    0.7
+}
+
+impl Default for LocalModelConfig {
+    fn default() -> Self {
+        Self {
+            model_path: None,
+            tokenizer_path: None,
+            n_ctx: default_local_n_ctx(),
+            max_tokens: default_local_max_tokens(),
+            temperature: default_local_temperature(),
+        }
+    }
+}
+
+impl LocalModelConfig {
+    /// Both files present and readable — the only state in which the rung is
+    /// offered. A half-finished download must not shadow the network rungs.
+    pub fn is_ready(&self) -> bool {
+        matches!(
+            (&self.model_path, &self.tokenizer_path),
+            (Some(m), Some(t)) if m.is_file() && t.is_file()
+        )
+    }
 }
 
 fn default_first_token_timeout_secs() -> u64 {
@@ -119,6 +173,7 @@ impl Default for ProvidersConfig {
             local_only: false,
             providers: BTreeMap::new(),
             first_token_timeout_secs: default_first_token_timeout_secs(),
+            local: LocalModelConfig::default(),
         }
     }
 }
@@ -537,6 +592,22 @@ mod tests {
         let back: AstridConfig = toml::from_str(&raw).unwrap();
         assert_eq!(back.agent_name, "Astrid");
         assert_eq!(back.permissions, Profile::Auto);
+    }
+
+    #[test]
+    fn local_model_section_roundtrips() {
+        let mut cfg = AstridConfig::default();
+        cfg.providers.local.model_path = Some(PathBuf::from("/data/models/m.gguf"));
+        cfg.providers.local.tokenizer_path = Some(PathBuf::from("/data/models/tokenizer.json"));
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let back: AstridConfig = toml::from_str(&raw).unwrap();
+        assert_eq!(back.providers.local, cfg.providers.local);
+
+        // Defaults must serialize: TOML has no null, so an unset path has to
+        // be absent or `save()` fails and the app cannot boot.
+        let raw = toml::to_string_pretty(&AstridConfig::default()).unwrap();
+        assert!(!raw.contains("model_path"));
+        assert!(!raw.contains("tokenizer_path"));
     }
 
     #[test]

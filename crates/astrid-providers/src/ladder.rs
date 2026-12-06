@@ -133,7 +133,34 @@ impl ProviderLadder {
     /// The offline provider is appended last, always.
     pub fn from_config(cfg: &ProvidersConfig) -> Self {
         let mut rungs: Vec<Rung> = Vec::new();
+        // The on-device model, when installed, is tried first: free, private
+        // and network-free. A half-finished download is ignored outright so
+        // it cannot shadow the rungs that work.
+        #[cfg(feature = "local-llm")]
+        if cfg.local.is_ready() {
+            if let (Some(gguf), Some(tokenizer)) =
+                (cfg.local.model_path.as_ref(), cfg.local.tokenizer_path.as_ref())
+            {
+                rungs.push(Rung {
+                    id: crate::local::LOCAL_RUNG_ID.to_string(),
+                    provider: Some(Arc::new(crate::local::LocalProvider::new(
+                        gguf.clone(),
+                        tokenizer.clone(),
+                        cfg.local.n_ctx,
+                        cfg.local.max_tokens,
+                        cfg.local.temperature,
+                    ))),
+                    skip_reason: None,
+                });
+            }
+        }
         for id in &cfg.ladder {
+            // The on-device rung is already prepended above (or absent when
+            // no model is installed) — never duplicate it as a placeholder.
+            #[cfg(feature = "local-llm")]
+            if id == crate::local::LOCAL_RUNG_ID {
+                continue;
+            }
             // Built-in rungs serve without any config entry; a config entry
             // with a base_url overrides the built-in endpoint entirely.
             if let Some(b) = crate::builtin::builtin_rung(id) {
@@ -609,6 +636,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local: astrid_core::config::LocalModelConfig::default(),
         }
     }
 
@@ -852,6 +880,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 1,
+            local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
             "hang".into(),
@@ -885,6 +914,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
             "weak".into(),
@@ -937,6 +967,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
             "nat".into(),
@@ -1065,6 +1096,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 1,
+            local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
             "dead".into(),

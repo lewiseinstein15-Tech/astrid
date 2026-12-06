@@ -35,6 +35,59 @@ class BridgeJvmTest {
     }
 
     @Test
+    fun localModelsListsTheCatalogWithoutDownloads() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "astrid-jvm-local-${System.nanoTime()}")
+        dir.mkdirs()
+        val bridge = Bridge.withCore(
+            dbPath = dir.resolve("astrid.db").absolutePath,
+            dataDir = dir.resolve("core").absolutePath,
+        )
+        val models = bridge.localModels()
+        assertEquals(2, models.size, "catalog must offer the two tiny models")
+        models.forEach {
+            assertTrue(it.ggufUrl.startsWith("https://"), "download URL must be https")
+            assertTrue(it.tokenizerUrl.startsWith("https://"))
+            assertTrue(it.bytes > 100_000_000uL, "a phone model is at least ~100 MB")
+            assertTrue(!it.installed && !it.active, "a fresh install has nothing downloaded")
+        }
+        assertTrue(
+            bridge.ladderRungs().none { it.id == "on-device" },
+            "no on-device rung before a model is installed"
+        )
+    }
+
+    @Test
+    fun installingAnOnDeviceModelMakesItTheFirstRung() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "astrid-jvm-local-${System.nanoTime()}")
+        dir.mkdirs()
+        val bridge = Bridge.withCore(
+            dbPath = dir.resolve("astrid.db").absolutePath,
+            dataDir = dir.resolve("core").absolutePath,
+        )
+        // The bridge validates that the files exist; the weights themselves
+        // load lazily on the first turn, so stand-ins are enough here.
+        val models = File(bridge.localModelsDir(), "smollm2-360m").apply { mkdirs() }
+        val gguf = File(models, "smollm2-360m.gguf").apply { writeText("GGUF") }
+        val tokenizer = File(models, "tokenizer.json").apply { writeText("{}") }
+
+        val failure = runCatching {
+            bridge.installLocalModel("smollm2-360m", "/nope/missing.gguf", tokenizer.path)
+        }
+        assertTrue(failure.isFailure, "a missing weights file must be rejected")
+        assertTrue(failure.exceptionOrNull()!!.message!!.contains("not found"))
+
+        val installed = bridge.installLocalModel("smollm2-360m", gguf.path, tokenizer.path)
+        val entry = installed.single { it.id == "smollm2-360m" }
+        assertTrue(entry.installed, "the files are where the core looks for them")
+        assertTrue(entry.active, "the model is now active")
+        assertEquals("on-device", bridge.ladderRungs().first().id, "the on-device rung is tried first")
+
+        val removed = bridge.removeLocalModel()
+        assertTrue(removed.none { it.active })
+        assertTrue(bridge.ladderRungs().none { it.id == "on-device" })
+    }
+
+    @Test
     fun uptimeIncreasesAcrossCalls() {
         val bridge = Bridge()
         val before = bridge.uptimeMs()
