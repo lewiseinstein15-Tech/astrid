@@ -4,7 +4,7 @@
 //! then kept resident. Generation is CPU-bound, so it runs on the blocking
 //! pool behind a mutex — one reply at a time, like a real local model.
 
-use crate::chat::{ChatRequest, ChatResponse, Provider, Usage};
+use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, Usage};
 use crate::protocol::RungProtocol;
 use astrid_core::{Error, Result};
 use astrid_local_llm::{chatml_prompt, GenOutput, LocalEngine, TextGen, TurnRole};
@@ -98,6 +98,72 @@ impl Provider for LocalProvider {
 
     fn is_local(&self) -> bool {
         true
+    }
+
+    /// Generation runs on a blocking thread and every decoded fragment is
+    /// forwarded as a `Delta` — the ladder commits on the FIRST item, so the
+    /// local rung must not stay silent for the whole reply.
+    async fn chat_stream(
+        &self,
+        req: &ChatRequest,
+    ) -> Result<tokio::sync::mpsc::Receiver<StreamItem>> {
+        let prompt = prompt_for(req);
+        let engine = Arc::clone(&self.engine);
+        let load = Arc::clone(&self.load);
+        let max_tokens = self.max_tokens;
+        let temperature = self.temperature;
+        let seed = seed();
+        let (tx, rx) = tokio::sync::mpsc::channel::<StreamItem>(32);
+
+        tokio::task::spawn_blocking(move || {
+            let mut guard = match engine.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    let _ = tx.blocking_send(StreamItem::Failed(
+                        "on-device model lock poisoned".into(),
+                    ));
+                    return;
+                }
+            };
+            if guard.is_none() {
+                match load() {
+                    Ok(g) => *guard = Some(g),
+                    Err(e) => {
+                        let _ = tx.blocking_send(StreamItem::Failed(e.to_string()));
+                        return;
+                    }
+                }
+            }
+            let generator = guard.as_mut().expect("engine just loaded");
+            let generated = {
+                let mut sink = |delta: &str| {
+                    if !delta.is_empty() {
+                        let _ = tx.blocking_send(StreamItem::Delta(delta.to_string()));
+                    }
+                };
+                generator.generate_stream(&prompt, max_tokens, temperature, seed, &mut sink)
+            };
+            match generated {
+                Ok(out) => {
+                    let _ = tx.blocking_send(StreamItem::Final(ChatResponse {
+                        content: Some(out.text),
+                        tool_calls: Vec::new(),
+                        finish_reason: "stop".into(),
+                        provider: LOCAL_RUNG_ID.into(),
+                        usage: Some(Usage {
+                            prompt_tokens: out.prompt_tokens,
+                            completion_tokens: out.completion_tokens,
+                            total_tokens: out.prompt_tokens + out.completion_tokens,
+                        }),
+                    }));
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(StreamItem::Failed(e.to_string()));
+                }
+            }
+        });
+
+        Ok(rx)
     }
 
     async fn chat(&self, req: &ChatRequest) -> Result<ChatResponse> {
@@ -241,6 +307,66 @@ mod tests {
         assert!(prompt.contains("<|im_start|>system\nbe brief<|im_end|>"));
         assert!(prompt.contains("<|im_start|>user\nhi<|im_end|>"));
         assert!(prompt.ends_with("<|im_start|>assistant\n"));
+    }
+
+    struct StreamingStub;
+
+    impl TextGen for StreamingStub {
+        fn generate(
+            &mut self,
+            _prompt: &str,
+            _max_tokens: usize,
+            _temperature: f32,
+            _seed: u64,
+        ) -> Result<GenOutput> {
+            unreachable!("the provider must stream")
+        }
+
+        fn generate_stream(
+            &mut self,
+            _prompt: &str,
+            _max_tokens: usize,
+            _temperature: f32,
+            _seed: u64,
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<GenOutput> {
+            on_delta("Hel");
+            on_delta("lo");
+            Ok(GenOutput {
+                text: "Hello".into(),
+                prompt_tokens: 4,
+                completion_tokens: 2,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn local_rung_streams_deltas_then_the_final_reply() {
+        let provider = LocalProvider::with_loader(Path::new("stub.gguf"), 64, 0.0, || {
+            Ok(Box::new(StreamingStub) as Box<dyn TextGen>)
+        });
+        let req = ChatRequest {
+            system: String::new(),
+            messages: vec![ChatMessage::user("hi")],
+            ..ChatRequest::default()
+        };
+        let mut rx = provider.chat_stream(&req).await.unwrap();
+        let mut text = String::new();
+        let mut final_resp = None;
+        while let Some(item) = rx.recv().await {
+            match item {
+                StreamItem::Delta(d) => text.push_str(&d),
+                StreamItem::Final(r) => {
+                    final_resp = Some(r);
+                    break;
+                }
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        assert_eq!(text, "Hello", "deltas arrive before the final item");
+        let resp = final_resp.expect("stream ends with the assembled response");
+        assert_eq!(resp.content.as_deref(), Some("Hello"));
+        assert_eq!(resp.usage.unwrap().total_tokens, 6);
     }
 
     #[tokio::test]

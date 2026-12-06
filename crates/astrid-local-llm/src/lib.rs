@@ -102,6 +102,22 @@ pub trait TextGen: Send {
         temperature: f32,
         seed: u64,
     ) -> astrid_core::Result<GenOutput>;
+
+    /// Same generation, but hands each decoded fragment to `on_delta` as soon
+    /// as it exists — the ladder's first-token timeout and the phone's typing
+    /// indicator both need the first fragment early, not the whole reply.
+    fn generate_stream(
+        &mut self,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        seed: u64,
+        on_delta: &mut dyn FnMut(&str),
+    ) -> astrid_core::Result<GenOutput> {
+        let out = self.generate(prompt, max_tokens, temperature, seed)?;
+        on_delta(&out.text);
+        Ok(out)
+    }
 }
 
 enum Weights {
@@ -123,6 +139,17 @@ impl Weights {
             Self::Qwen2(m) => m.clear_kv_cache(),
         }
     }
+}
+
+/// Text up to the first chat-template stop marker.
+fn cut_at_stop(text: &str) -> &str {
+    let mut end = text.len();
+    for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
+        if let Some(i) = text.find(stop) {
+            end = end.min(i);
+        }
+    }
+    &text[..end]
 }
 
 fn err(context: &str, e: impl std::fmt::Display) -> astrid_core::Error {
@@ -198,6 +225,17 @@ impl TextGen for LocalEngine {
         temperature: f32,
         seed: u64,
     ) -> astrid_core::Result<GenOutput> {
+        self.generate_stream(prompt, max_tokens, temperature, seed, &mut |_| {})
+    }
+
+    fn generate_stream(
+        &mut self,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        seed: u64,
+        on_delta: &mut dyn FnMut(&str),
+    ) -> astrid_core::Result<GenOutput> {
         let mut ids = self.encode(prompt)?;
         let max_new = max_tokens.clamp(1, 1024);
         let budget = self.n_ctx.saturating_sub(max_new).max(64);
@@ -222,6 +260,7 @@ impl TextGen for LocalEngine {
         let temp = (temperature > 0.0).then_some(temperature as f64);
         let mut sampler = LogitsProcessor::new(seed, temp, Some(0.9));
         let mut out_ids: Vec<u32> = Vec::new();
+        let mut emitted = String::new();
         let mut pos = ids.len();
         let mut logits = logits;
         for _ in 0..max_new {
@@ -230,6 +269,16 @@ impl TextGen for LocalEngine {
                 break;
             }
             out_ids.push(token);
+            // Stream the stable prefix. A trailing replacement char means the
+            // last token split a multi-byte character; it is held back until
+            // the next token completes it, so `emitted` stays a true prefix.
+            let decoded = self.decode(&out_ids)?;
+            let stable = cut_at_stop(&decoded).trim_end_matches('\u{FFFD}');
+            if stable.len() > emitted.len() && stable.starts_with(&emitted) {
+                let delta = stable[emitted.len()..].to_string();
+                emitted.push_str(&delta);
+                on_delta(&delta);
+            }
             if pos + 1 >= self.n_ctx {
                 break;
             }
@@ -245,14 +294,8 @@ impl TextGen for LocalEngine {
             pos += 1;
         }
 
-        let mut text = self.decode(&out_ids)?;
-        for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
-            if let Some(i) = text.find(stop) {
-                text.truncate(i);
-            }
-        }
         Ok(GenOutput {
-            text: text.trim().to_string(),
+            text: cut_at_stop(&self.decode(&out_ids)?).trim().to_string(),
             prompt_tokens,
             completion_tokens: out_ids.len() as u64,
         })
@@ -311,15 +354,18 @@ mod tests {
             return;
         };
         let mut engine = LocalEngine::load(Path::new(&gguf), Path::new(&tok), 2048).unwrap();
+        let mut streamed = String::new();
         let out = engine
-            .generate(
+            .generate_stream(
                 &chatml_prompt("Answer in one short sentence.", &[(TurnRole::User, "Say hello.".into())]),
                 24,
                 0.0,
                 7,
+                &mut |delta| streamed.push_str(delta),
             )
             .unwrap();
         assert!(out.prompt_tokens > 0);
         assert!(!out.text.is_empty(), "model produced no text");
+        assert_eq!(streamed.trim(), out.text, "deltas must assemble into the reply");
     }
 }
