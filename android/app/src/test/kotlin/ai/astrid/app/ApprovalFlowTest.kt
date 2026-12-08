@@ -99,11 +99,11 @@ class ApprovalFlowTest {
         compose.waitForIdle()
         // The file still exists: Deny stopped the command.
         assertTrue("Deny must leave the target alone", sandboxFile("denied-marker").exists())
-        val rows = bridge.recentEvents(30u)
-        assertTrue(
-            "the denial must reach the Live trace",
-            rows.any { it.kind == "shell.denied" }
-        )
+        // The event write lands just after the click returns; on a loaded
+        // machine an immediate read raced it.
+        compose.waitUntil(5_000) {
+            bridge.recentEvents(60u).any { it.kind == "shell.denied" }
+        }
     }
 
     @Test

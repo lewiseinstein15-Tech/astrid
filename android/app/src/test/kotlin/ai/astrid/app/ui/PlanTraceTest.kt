@@ -2,11 +2,13 @@ package ai.astrid.app.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.astrid_ffi.ChatMessageRecord
 
 /**
  * The plan is a todo list, not a log: each tool call becomes one step, the
@@ -103,4 +105,40 @@ class PlanTraceTest {
         assertEquals("done", trace.answer)
         assertEquals(2, trace.todos.count { it.state == TodoState.DONE })
     }
+
+    @Test
+    fun aTraceRidesOnlyTheMessageThisTurnProduced() {
+        val old = message(id = 1, role = "assistant")
+        val fresh = message(id = 2, role = "assistant")
+        assertEquals(2L, traceTargetId(setOf(1L), listOf(old, fresh)))
+        // A turn that stored no reply of its own leaves older plans alone.
+        assertNull(traceTargetId(setOf(1L), listOf(old)))
+    }
+
+    @Test
+    fun aUserRowNeverTakesTheTrace() {
+        val assistant = message(id = 1, role = "assistant")
+        val user = message(id = 2, role = "user")
+        assertEquals(1L, traceTargetId(emptySet(), listOf(assistant, user)))
+    }
+
+    @Test
+    fun theOptimisticRowGoesAwayOnceTheStoreHasIt() {
+        val typed = message(id = -7, role = "user")
+        // A failed send leaves no stored user row: the words stay on screen.
+        assertEquals(typed, reconcilePending(typed, listOf(message(1, "assistant"))))
+        // Once the store holds the row, the optimistic copy goes.
+        assertNull(reconcilePending(typed, listOf(typed.copy(id = 9))))
+        assertNull(reconcilePending(null, listOf(message(9, "user"))))
+    }
+
+    private fun message(id: Long, role: String) = ChatMessageRecord(
+        id = id,
+        sessionId = 1L,
+        role = role,
+        text = "",
+        provider = "",
+        createdAt = 0uL,
+        files = emptyList(),
+    )
 }

@@ -83,6 +83,12 @@
   lines, reply parsed from `<tool_call>` blocks, bare call objects accepted
   too); `Chat` or a hand-pointed GGUF → `Text`. `local.model_id` records
   which catalog entry is installed and is what the ladder reads.
+- Chat transcript rules: one lock owns the stream cursor (two coroutines
+  used to drain the same cursor and fold the same events twice); a turn's
+  trace rides only the assistant message that turn created (compare ids
+  before/after, never "the last assistant row"); the user's own row is shown
+  optimistically and dropped when the store confirms it, so a long turn is
+  not an answer with no question above it.
 - The sampler's repetition window must hold ONLY generated tokens. Seeding it
   with the tail of the prompt suppresses the identifiers a tool call has to
   copy out of the prompt — it made Hammer answer `[{"name": "", ""}]` and look

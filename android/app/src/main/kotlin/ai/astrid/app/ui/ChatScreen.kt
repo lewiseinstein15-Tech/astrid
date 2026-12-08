@@ -38,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -123,6 +125,10 @@ fun ChatScreen(
     var messages by remember { mutableStateOf(loadMessages(bridge)) }
     var sending by remember { mutableStateOf(false) }
     var pendingSend by remember { mutableStateOf<String?>(null) }
+    // The user's own row, shown the moment they hit send: the store only
+    // gains it when the turn lands, so a long turn used to answer into an
+    // empty transcript with no question above it.
+    var pendingUser by remember { mutableStateOf<ChatMessageRecord?>(null) }
     var attachments by remember { mutableStateOf(listOf<AttachedFile>()) }
     var attachOpen by remember { mutableStateOf(false) }
     // Finished turns, keyed by the assistant message they produced: the plan
@@ -161,6 +167,17 @@ fun ChatScreen(
     val stream = remember { TurnStreamState() }
     var streamSeq by remember { mutableStateOf(0L) }
     var turnStartedAtMs by remember { mutableStateOf(0L) }
+    // The ring has two readers while a turn ends (the poller's last pass and
+    // the send's tail drain). Both used to read the same cursor and fold the
+    // same events, so the tail of an answer could land twice. One lock, one
+    // cursor, one fold at a time.
+    val drainLock = remember { Mutex() }
+    suspend fun drainOnce() {
+        drainLock.withLock {
+            val envelope = withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }
+            if (envelope != null) streamSeq = foldTurnStream(envelope, stream, streamSeq)
+        }
+    }
 
     // Reload whenever a new chat starts or a session is opened.
     LaunchedEffect(chatEpoch) {
@@ -179,8 +196,21 @@ fun ChatScreen(
         sendError = null
         stream.reset()
         stream.goal = text
+        // Which assistant messages existed before this turn: the trace may
+        // only ride the one this turn produces, never overwrite an older
+        // answer's plan.
+        val assistantIdsBefore = messages.filter { it.role == "assistant" }.map { it.id }.toSet()
         streamSeq = withContext(Dispatchers.IO) { streamHead(bridge) }
         turnStartedAtMs = System.currentTimeMillis()
+        pendingUser = ChatMessageRecord(
+            id = -System.nanoTime(),
+            sessionId = 0L,
+            role = "user",
+            text = text,
+            provider = "",
+            createdAt = 0uL,
+            files = attachments.map { it.name },
+        )
         sending = true
         val paths = attachments.map { it.path }
         // The bridge call blocks for the whole turn (Rust block_on + HTTP);
@@ -205,13 +235,13 @@ fun ChatScreen(
         sending = false
         // Drain the tail of the ring before freezing the trace, so the last
         // narration line and the answer's final delta are in the snapshot.
-        withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { tail ->
-            streamSeq = foldTurnStream(tail, stream, streamSeq)
-        }
+        drainOnce()
         val finished = stream.snapshot()
-        messages = loadMessages(bridge)
-        messages.lastOrNull { it.role == "assistant" }?.let { assistant ->
-            traces = traces + (assistant.id to finished)
+        val stored = loadMessages(bridge)
+        messages = stored
+        pendingUser = reconcilePending(pendingUser, stored)
+        traceTargetId(assistantIdsBefore, messages)?.let { id ->
+            traces = traces + (id to finished)
         }
         pendingSend = null
     }
@@ -222,15 +252,11 @@ fun ChatScreen(
     LaunchedEffect(sending) {
         if (!sending) return@LaunchedEffect
         while (isActive && sending) {
-            withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { envelope ->
-                streamSeq = foldTurnStream(envelope, stream, streamSeq)
-            }
+            drainOnce()
             stream.thoughtSeconds = ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
             delay(60)
         }
-        withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { envelope ->
-            streamSeq = foldTurnStream(envelope, stream, streamSeq)
-        }
+        drainOnce()
     }
     // Phase 4: a turn still working after the promote delay moves to the
     // foreground service so Android cannot kill it mid-task. Short turns —
@@ -337,7 +363,7 @@ fun ChatScreen(
                     }
                 }
             }
-            items(messages, key = { it.id }) { msg ->
+            items(messages + listOfNotNull(pendingUser), key = { it.id }) { msg ->
                 MessageRow(msg, trace = traces[msg.id])
             }
             if (sending) {
@@ -595,6 +621,28 @@ private fun CoreCard(info: uniffi.astrid_ffi.AppInfo, greeting: String) {
         KitText(greeting, TextMuted, 12, FontWeight.Medium)
     }
 }
+
+/**
+ * Drop the optimistic user row once the store holds it. A send that threw
+ * before persisting leaves it in place, so the words the user typed do not
+ * vanish with the error.
+ */
+fun reconcilePending(
+    pending: ChatMessageRecord?,
+    stored: List<ChatMessageRecord>,
+): ChatMessageRecord? {
+    if (pending == null) return null
+    val persisted = stored.any { it.role == "user" && it.text == pending.text }
+    return if (persisted) null else pending
+}
+
+/**
+ * The assistant message a finished turn produced, or null when it produced
+ * none. Picking "the last assistant message" instead would overwrite an
+ * older answer's plan whenever a turn stored no reply of its own.
+ */
+fun traceTargetId(before: Set<Long>, after: List<ChatMessageRecord>): Long? =
+    after.lastOrNull { it.role == "assistant" && it.id !in before }?.id
 
 /**
  * One transcript row — user bubbles right-aligned (design), files as chips.
