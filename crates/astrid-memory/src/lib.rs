@@ -230,6 +230,152 @@ impl MemoryKernel {
         })
     }
 
+    /// The dream cycle: a deterministic, non-destructive pass over memory.
+    ///
+    /// - Exact duplicates (same kind, same normalised title and body) are
+    ///   tombstoned, with a `superseded_by` edge on the oldest copy, which
+    ///   survives.
+    /// - Pages whose titles share two or more significant words are linked
+    ///   with `related` edges, both ways.
+    ///
+    /// Nothing is deleted and nothing is invented: every change is an edge
+    /// or a tombstone, and a second run on unchanged memory changes nothing.
+    pub fn dream(&self) -> Result<DreamReport> {
+        const LINK_CAP: usize = 20;
+        const MIN_WORD: usize = 4;
+        const STOPWORDS: &[&str] = &[
+            "the", "and", "for", "with", "that", "this", "from", "into", "about", "notes",
+            "note", "page", "todo",
+        ];
+
+        let mut state = self.write_state();
+        let mut report = DreamReport::default();
+
+        let mut live: Vec<usize> = state
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.forgotten && matches!(p.kind.as_str(), "note" | "reference" | "log"))
+            .map(|(i, _)| i)
+            .collect();
+        // Oldest first, so a duplicate keeps the page that was there first.
+        live.sort_by(|a, b| {
+            state.pages[*a]
+                .created
+                .cmp(&state.pages[*b].created)
+                .then_with(|| state.pages[*a].id.cmp(&state.pages[*b].id))
+        });
+        report.scanned = live.len();
+
+        // 1. Duplicates: same kind + same normalised title + same body.
+        let mut keepers: Vec<(String, String, String)> = Vec::new(); // (key, id, title)
+        let mut duplicates: Vec<(usize, usize)> = Vec::new();
+        for &i in &live {
+            let page = &state.pages[i];
+            let key = format!(
+                "{}\u{1f}{}\u{1f}{}",
+                page.kind,
+                normalise(&page.title),
+                normalise(&page.body)
+            );
+            if let Some((_, keeper_id, _)) = keepers.iter().find(|(k, _, _)| *k == key) {
+                let keeper_idx = state
+                    .pages
+                    .iter()
+                    .position(|p| p.id == *keeper_id)
+                    .expect("keeper is a page");
+                duplicates.push((i, keeper_idx));
+            } else {
+                keepers.push((key, page.id.clone(), page.title.clone()));
+            }
+        }
+
+        let now = ids::now_iso();
+        let mut changed: Vec<usize> = Vec::new();
+        for (dup_idx, keeper_idx) in duplicates {
+            let keeper_id = state.pages[keeper_idx].id.clone();
+            let dup_id = state.pages[dup_idx].id.clone();
+            let dup_title = state.pages[dup_idx].title.clone();
+            {
+                let dup = &mut state.pages[dup_idx];
+                dup.forgotten = true;
+                dup.forgotten_reason = Some(format!("dream: duplicate of {keeper_id}"));
+                dup.forgotten_at = Some(now.clone());
+            }
+            {
+                let keeper = &mut state.pages[keeper_idx];
+                let edge = ("superseded_by".to_string(), dup_id.clone());
+                if !keeper.edges.contains(&edge) {
+                    keeper.edges.push(edge);
+                }
+                keeper.updated = now.clone();
+            }
+            changed.push(dup_idx);
+            changed.push(keeper_idx);
+            report.merged.push(MergeAction {
+                forgotten: dup_id,
+                keeper: keeper_id,
+                title: dup_title,
+            });
+        }
+
+        // 2. Related links between live pages that share title words.
+        let live_now: Vec<usize> = state
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.forgotten && matches!(p.kind.as_str(), "note" | "reference"))
+            .map(|(i, _)| i)
+            .collect();
+        let words: Vec<Vec<String>> = live_now
+            .iter()
+            .map(|&i| significant_words(&state.pages[i].title, MIN_WORD, STOPWORDS))
+            .collect();
+        'outer: for a in 0..live_now.len() {
+            for b in (a + 1)..live_now.len() {
+                let shared = words[a].iter().filter(|w| words[b].contains(w)).count();
+                if shared < 2 {
+                    continue;
+                }
+                let (ia, ib) = (live_now[a], live_now[b]);
+                let (id_a, id_b) = (
+                    state.pages[ia].id.clone(),
+                    state.pages[ib].id.clone(),
+                );
+                let mut added = false;
+                for (from, to) in [(ia, id_b.clone()), (ib, id_a.clone())] {
+                    let edge = ("related".to_string(), to);
+                    if !state.pages[from].edges.contains(&edge) {
+                        state.pages[from].edges.push(edge);
+                        state.pages[from].updated = now.clone();
+                        added = true;
+                    }
+                }
+                if added {
+                    changed.push(ia);
+                    changed.push(ib);
+                    report.linked.push(LinkAction {
+                        from: id_a,
+                        to: id_b,
+                    });
+                    if report.linked.len() >= LINK_CAP {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        changed.sort_unstable();
+        changed.dedup();
+        for idx in changed {
+            let page = &state.pages[idx];
+            store::save(&self.root, page)?;
+            let rel = page.path.clone();
+            self.sync_file(&mut state, &rel)?;
+        }
+        Ok(report)
+    }
+
     /// Number of pages that are not forgotten.
     pub fn page_count(&self) -> usize {
         self.read_state()
@@ -268,6 +414,70 @@ impl MemoryKernel {
         state.manifest.save(&self.root)?;
         Ok(drift)
     }
+}
+
+
+/// One duplicate pair the dream cycle resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeAction {
+    pub forgotten: String,
+    pub keeper: String,
+    pub title: String,
+}
+
+/// One pair of pages the dream cycle linked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkAction {
+    pub from: String,
+    pub to: String,
+}
+
+/// What one dream cycle did. Empty on unchanged memory — the cycle is
+/// idempotent, so this doubles as the "nothing to do" receipt.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DreamReport {
+    pub scanned: usize,
+    pub merged: Vec<MergeAction>,
+    pub linked: Vec<LinkAction>,
+}
+
+impl DreamReport {
+    /// One honest sentence per effect, for narration and receipts.
+    pub fn summary(&self) -> String {
+        if self.merged.is_empty() && self.linked.is_empty() {
+            return format!("dream: {} pages, nothing to consolidate", self.scanned);
+        }
+        let mut out = format!(
+            "dream: {} pages, {} merged, {} linked",
+            self.scanned,
+            self.merged.len(),
+            self.linked.len()
+        );
+        for m in &self.merged {
+            out.push_str(&format!("\n  merged {:?} into {}", m.title, m.keeper));
+        }
+        out
+    }
+}
+
+/// Lowercase, collapse whitespace — the duplicate comparison key.
+fn normalise(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Title words long enough to mean something, stopwords removed, deduped.
+fn significant_words(title: &str, min: usize, stop: &[&str]) -> Vec<String> {
+    let mut words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.chars().count() >= min && !stop.contains(&w.as_str()))
+        .collect();
+    words.sort();
+    words.dedup();
+    words
 }
 
 #[cfg(test)]
@@ -650,5 +860,91 @@ mod tests {
         assert!(hit.stages.iter().any(|(n, v)| n == "phrase" && *v == 1.0));
         assert!(hit.stages.iter().any(|(n, v)| n == "recency" && *v > 0.0));
         cleanup(&root);
+    }
+}
+
+#[cfg(test)]
+mod dream_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "astrid-dream-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn plant(root: &Path, id: &str, title: &str, body: &str) {
+        let mut page = store::Page::new(id, title, "note", "notes", body);
+        page.id = id.to_string();
+        store::save(root, &page).unwrap();
+    }
+
+    #[test]
+    fn exact_duplicates_merge_into_the_older_page_and_a_second_run_is_a_noop() {
+        let dir = scratch("dup");
+        let kernel = MemoryKernel::open(&dir).unwrap();
+        let first = kernel.remember("Deploy notes", "run the script", "note").unwrap();
+        plant(&dir, "page_duplicate0001", "Deploy notes", "run the script");
+        let kernel = MemoryKernel::open(&dir).unwrap();
+
+        let report = kernel.dream().unwrap();
+        assert_eq!(report.merged.len(), 1, "{report:?}");
+        assert_eq!(report.merged[0].keeper, first);
+        assert_eq!(report.merged[0].forgotten, "page_duplicate0001");
+        assert_eq!(kernel.page_count(), 1, "one live page after the merge");
+
+        let on_disk = store::load_pages(&dir).unwrap();
+        let keeper = on_disk.iter().find(|p| p.id == first).unwrap();
+        assert!(
+            keeper
+                .edges
+                .iter()
+                .any(|(r, t)| r == "superseded_by" && *t == "page_duplicate0001"),
+            "the keeper records what it absorbed: {:?}",
+            keeper.edges
+        );
+
+        let again = kernel.dream().unwrap();
+        assert!(again.merged.is_empty(), "idempotent: {again:?}");
+        assert!(again.linked.is_empty(), "idempotent: {again:?}");
+        assert!(again.summary().contains("nothing to consolidate"));
+    }
+
+    #[test]
+    fn pages_sharing_two_title_words_are_linked_both_ways() {
+        let dir = scratch("link");
+        plant(&dir, "page_aaaaaaaaaaaa", "Deploy pipeline notes", "one");
+        plant(&dir, "page_bbbbbbbbbbbb", "Deploy pipeline checklist", "two");
+        let kernel = MemoryKernel::open(&dir).unwrap();
+
+        let report = kernel.dream().unwrap();
+        assert_eq!(report.linked.len(), 1, "{report:?}");
+        for page in store::load_pages(&dir).unwrap() {
+            assert!(
+                page.edges.iter().any(|(r, _)| r == "related"),
+                "{} is linked: {:?}",
+                page.title,
+                page.edges
+            );
+        }
+    }
+
+    #[test]
+    fn one_shared_word_is_not_enough_and_forgotten_pages_are_ignored() {
+        let dir = scratch("weak");
+        plant(&dir, "page_cccccccccccc", "Deploy notes", "one");
+        plant(&dir, "page_dddddddddddd", "Deploy checklist", "two");
+        plant(&dir, "page_eeeeeeeeeeee", "Deploy notes", "one");
+        let kernel = MemoryKernel::open(&dir).unwrap();
+        kernel.forget("page_eeeeeeeeeeee", "test").unwrap();
+
+        let report = kernel.dream().unwrap();
+        assert_eq!(report.scanned, 2, "the tombstone is not scanned: {report:?}");
+        assert!(report.linked.is_empty(), "one shared word is not a link");
+        assert!(report.merged.is_empty(), "the duplicate was forgotten first");
     }
 }

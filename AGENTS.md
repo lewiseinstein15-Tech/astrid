@@ -95,6 +95,14 @@
   verifies a `sha256: <hex>` line in the release body when present, and
   hands the file to the system installer via FileProvider. A 404 means the
   repo publishes no release yet — say that, do not call it up to date.
+- Memory has a dream cycle (`MemoryKernel::dream`, tool `mem_dream`):
+  merges exact duplicates into the oldest copy (tombstone + `superseded_by`
+  edge) and links pages whose titles share two significant words. It is
+  deterministic and idempotent — a second run reports "nothing to
+  consolidate". Never make it destructive; tombstones are the contract.
+- Connectors are allowlisted, never generic: the GitHub tools hit
+  `api.github.com` paths built from a validated `owner/name`, with the token
+  from `GITHUB_TOKEN` or `<data_dir>/secrets/github_token`.
 - The sampler's repetition window must hold ONLY generated tokens. Seeding it
   with the tail of the prompt suppresses the identifiers a tool call has to
   copy out of the prompt — it made Hammer answer `[{"name": "", ""}]` and look
