@@ -189,11 +189,19 @@ pub fn parse_hermes_tool_calls(content: &str) -> Vec<(String, String)> {
         }
     }
     if calls.is_empty() {
-        // Trained models sometimes emit the call object without the tags —
-        // seen from Hammer 2.1, which fences the bare JSON. The intent is
-        // unambiguous, so take the last object that looks like a call.
-        if let Some(call) = hermes_call_from_json(content, true) {
-            calls.push(call);
+        // Hammer 2.1's template asks for a bare JSON list of calls
+        // (`[{"name": …, "arguments": {…}}]`), and models that drift emit a
+        // single untagged object instead. Accept both.
+        if let Some(value) = json_object_in(content) {
+            let items = match value {
+                serde_json::Value::Array(items) => items,
+                other => vec![other],
+            };
+            for item in items {
+                if let Some(call) = hermes_call_from_value(item, true) {
+                    calls.push(call);
+                }
+            }
         }
     }
     calls
@@ -201,19 +209,30 @@ pub fn parse_hermes_tool_calls(content: &str) -> Vec<(String, String)> {
 
 /// One `{"name": …, "arguments": …}` object → `(name, arguments_json)`.
 fn hermes_call_from_json(text: &str, require_args: bool) -> Option<(String, String)> {
+    hermes_call_from_value(json_object_in(text)?, require_args)
+}
+
+/// The first JSON value in `text`: the whole thing, or the first balanced
+/// `{…}` / `[…]` span (models fence and preamble their calls).
+fn json_object_in(text: &str) -> Option<serde_json::Value> {
     let cleaned = text.replace("```json", "```");
-    let value: serde_json::Value = match serde_json::from_str(cleaned.trim()) {
-        Ok(v) => v,
-        Err(_) => {
-            let trimmed = cleaned.trim();
-            let start = trimmed.find('{')?;
-            let end = trimmed.rfind('}')?;
-            if end <= start {
-                return None;
+    let trimmed = cleaned.trim();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return Some(v);
+    }
+    for (open, close) in [('{', '}'), ('[', ']')] {
+        if let (Some(start), Some(end)) = (trimmed.find(open), trimmed.rfind(close)) {
+            if end > start {
+                if let Ok(v) = serde_json::from_str(&trimmed[start..=end]) {
+                    return Some(v);
+                }
             }
-            serde_json::from_str(&trimmed[start..=end]).ok()?
         }
-    };
+    }
+    None
+}
+
+fn hermes_call_from_value(value: serde_json::Value, require_args: bool) -> Option<(String, String)> {
     let name = value.get("name")?.as_str()?.trim().to_string();
     if name.is_empty() {
         return None;

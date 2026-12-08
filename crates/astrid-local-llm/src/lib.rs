@@ -121,6 +121,71 @@ pub fn chatml_prompt(system: &str, turns: &[(TurnRole, String)]) -> String {
     out
 }
 
+/// The chat template the model was trained with, embedded in the GGUF
+/// (`tokenizer.chat_template`). Rendering it beats a hand-written prompt:
+/// tool syntax, thinking blocks and role markers are exactly what the model
+/// expects, not an approximation of it.
+pub fn chat_template(gguf: &Path) -> astrid_core::Result<Option<String>> {
+    let mut file = File::open(gguf).map_err(|e| err(&format!("open {}", gguf.display()), e))?;
+    let content = gguf_file::Content::read(&mut file).map_err(|e| err("read gguf", e))?;
+    Ok(content
+        .metadata
+        .get("tokenizer.chat_template")
+        .and_then(|v| v.to_string().ok().cloned()))
+}
+
+/// Render `turns` through the model's own template. `tools` uses the OpenAI
+/// function shape; templates that ignore tools simply never read it.
+pub fn render_chat(
+    template: &str,
+    turns: &[(TurnRole, String)],
+    tools: &[serde_json::Value],
+    thinking: bool,
+) -> astrid_core::Result<String> {
+    let mut env = minijinja::Environment::new();
+    env.add_filter("tojson", |v: minijinja::Value| {
+        serde_json::to_string(&v).unwrap_or_else(|_| "null".into())
+    });
+    env.add_function("raise_exception", |msg: String| -> Result<(), minijinja::Error> {
+        Err(minijinja::Error::new(
+            minijinja::ErrorKind::InvalidOperation,
+            msg,
+        ))
+    });
+    env.add_template("chat", template)
+        .map_err(|e| err("parse chat template", e))?;
+    let tmpl = env.get_template("chat").map_err(|e| err("load chat template", e))?;
+    let messages: Vec<serde_json::Value> = turns
+        .iter()
+        .map(|(role, content)| {
+            serde_json::json!({
+                "role": match role {
+                    TurnRole::System => "system",
+                    TurnRole::User => "user",
+                    TurnRole::Assistant => "assistant",
+                    TurnRole::Tool => "tool",
+                },
+                "content": content,
+            })
+        })
+        .collect();
+    let out = tmpl
+        .render(minijinja::context! {
+            messages => minijinja::Value::from_serialize(&messages),
+            tools => if tools.is_empty() {
+                minijinja::Value::from(())
+            } else {
+                minijinja::Value::from_serialize(tools)
+            },
+            add_generation_prompt => true,
+            enable_thinking => thinking,
+            bos_token => "",
+            eos_token => "",
+        })
+        .map_err(|e| err("render chat template", e))?;
+    Ok(out)
+}
+
 /// One generation result with honest token accounting.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GenOutput {
@@ -327,13 +392,11 @@ impl TextGen for LocalEngine {
         let mut emitted = String::new();
         let mut pos = ids.len();
         let mut logits = logits;
-        // A 360M model repeats a phrase forever without a penalty: tokens
-        // already in this window are pushed down before sampling.
-        let mut recent: std::collections::VecDeque<u32> = ids
-            .iter()
-            .copied()
-            .skip(ids.len().saturating_sub(REPEAT_WINDOW))
-            .collect();
+        // A 360M model repeats a phrase forever without a penalty. The
+        // window holds only generated tokens: seeding it with the prompt
+        // suppresses the very identifiers a tool call must copy out of it
+        // (a prompt-seeded window made Hammer answer `[{"name": "", ""}]`).
+        let mut recent: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
         for _ in 0..max_new {
             let token = sampler
                 .sample(&penalised(&logits, &recent)?)
@@ -444,5 +507,41 @@ mod tests {
         assert!(out.prompt_tokens > 0);
         assert!(!out.text.is_empty(), "model produced no text");
         assert_eq!(streamed.trim(), out.text, "deltas must assemble into the reply");
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn renders_tools_as_json_not_a_python_repr() {
+        // Hammer's template prints `tools|string`; a repr would teach the
+        // model a format no parser accepts.
+        let template = "<tools>\n{{ tools|string }}\n</tools>{{ add_generation_prompt }}";
+        let tools = vec![serde_json::json!({"type": "function", "function": {"name": "shell_run"}})];
+        let out = render_chat(
+            template,
+            &[(TurnRole::User, "list files".to_string())],
+            &tools,
+            false,
+        )
+        .expect("renders");
+        let inner = out
+            .split("<tools>")
+            .nth(1)
+            .and_then(|r| r.split("</tools>").next())
+            .expect("tools block");
+        let parsed: serde_json::Value =
+            serde_json::from_str(inner.trim()).expect("the tools block must be valid JSON");
+        assert_eq!(parsed[0]["function"]["name"], "shell_run");
+    }
+
+    #[test]
+    fn no_tools_is_none_not_an_empty_list() {
+        let template = "{%- if tools is not none %}HAS-TOOLS{%- endif %}";
+        let out = render_chat(template, &[(TurnRole::User, "hi".to_string())], &[], false)
+            .expect("renders");
+        assert!(!out.contains("HAS-TOOLS"), "an empty list must read as none: {out}");
     }
 }

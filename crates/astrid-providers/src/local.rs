@@ -4,10 +4,12 @@
 //! then kept resident. Generation is CPU-bound, so it runs on the blocking
 //! pool behind a mutex — one reply at a time, like a real local model.
 
-use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, Usage};
-use crate::protocol::RungProtocol;
+use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, ToolSpec, Usage};
+use crate::protocol::{RungProtocol, HERMES_TOOL_PROTOCOL_PROMPT, TEXT_TOOL_PROTOCOL_PROMPT};
 use astrid_core::{Error, Result};
-use astrid_local_llm::{chatml_prompt, GenOutput, LocalEngine, TextGen, TurnRole};
+use astrid_local_llm::{
+    chat_template, chatml_prompt, render_chat, GenOutput, LocalEngine, TextGen, TurnRole,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +40,9 @@ pub struct LocalProvider {
     max_tokens: usize,
     temperature: f32,
     protocol: RungProtocol,
+    /// The model's own chat template, when the GGUF carries one. Rendering it
+    /// is the difference between a tool call and a plausible-looking guess.
+    template: Option<String>,
     engine: Engine,
     load: Loader,
 }
@@ -55,12 +60,14 @@ impl LocalProvider {
         let tokenizer = tokenizer.into();
         let (load_gguf, load_tokenizer) = (gguf.clone(), tokenizer.clone());
         let engine = shared_engine(&gguf);
+        let template = chat_template(&gguf).ok().flatten();
         Self {
             gguf,
             tokenizer,
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
             protocol,
+            template,
             engine,
             load: Arc::new(move || {
                 Ok(Box::new(LocalEngine::load(
@@ -105,6 +112,7 @@ impl LocalProvider {
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
             protocol: RungProtocol::Text,
+            template: None,
             engine: Arc::new(Mutex::new(None)),
             load: Arc::new(load),
         }
@@ -147,7 +155,7 @@ impl Provider for LocalProvider {
         &self,
         req: &ChatRequest,
     ) -> Result<tokio::sync::mpsc::Receiver<StreamItem>> {
-        let prompt = prompt_for(req);
+        let prompt = prompt_for(req, self.template.as_deref(), self.protocol);
         let engine = Arc::clone(&self.engine);
         let load = Arc::clone(&self.load);
         let max_tokens = self.max_tokens;
@@ -207,7 +215,7 @@ impl Provider for LocalProvider {
     }
 
     async fn chat(&self, req: &ChatRequest) -> Result<ChatResponse> {
-        let prompt = prompt_for(req);
+        let prompt = prompt_for(req, self.template.as_deref(), self.protocol);
         let engine = Arc::clone(&self.engine);
         let load = Arc::clone(&self.load);
         let max_tokens = self.max_tokens;
@@ -250,7 +258,7 @@ fn seed() -> u64 {
 }
 
 /// Build the ChatML prompt, keeping the newest turns that fit the budget.
-fn prompt_for(req: &ChatRequest) -> String {
+fn prompt_for(req: &ChatRequest, template: Option<&str>, protocol: RungProtocol) -> String {
     let turns: Vec<(TurnRole, String)> = req
         .messages
         .iter()
@@ -286,7 +294,69 @@ fn prompt_for(req: &ChatRequest) -> String {
         budget -= len;
         keep_from -= 1;
     }
-    chatml_prompt(&req.system, &turns[keep_from..])
+    let turns = &turns[keep_from..];
+
+    // The rung owns the prompt, so it also owns the tool teaching: no ladder
+    // transform reaches an on-device provider.
+    let mut system = req.system.clone();
+    let tools = match protocol {
+        RungProtocol::Text if !req.tools.is_empty() => {
+            system.push_str(TEXT_TOOL_PROTOCOL_PROMPT);
+            Vec::new()
+        }
+        RungProtocol::Hermes if !req.tools.is_empty() && template.is_some() => template_tools(req),
+        RungProtocol::Hermes if !req.tools.is_empty() => {
+            system.push_str(&HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", &tools_block(&req.tools)));
+            Vec::new()
+        }
+        _ => Vec::new(),
+    };
+
+    if let Some(source) = template {
+        let mut all = Vec::with_capacity(turns.len() + 1);
+        if !system.trim().is_empty() {
+            all.push((TurnRole::System, system.clone()));
+        }
+        all.extend(turns.iter().cloned());
+        match render_chat(source, &all, &tools, protocol == RungProtocol::Hermes) {
+            Ok(prompt) => return prompt,
+            // A broken template must not cost the turn: fall through to the
+            // hand-written prompt, which every model at least understands.
+            Err(e) => tracing::warn!("chat template unusable, falling back: {e}"),
+        }
+    }
+    chatml_prompt(&system, turns)
+}
+
+/// The tool specs as the model should see them: bare function objects. The
+/// OpenAI `{"type": "function", "function": {…}}` wrapper is an API detail
+/// the models were not trained on, and copying it is a common failure.
+fn template_tools(req: &ChatRequest) -> Vec<serde_json::Value> {
+    req.tools
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters_json_schema,
+            })
+        })
+        .collect()
+}
+
+fn tools_block(tools: &[ToolSpec]) -> String {
+    tools
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters_json_schema,
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -428,11 +498,54 @@ mod tests {
             messages,
             ..ChatRequest::default()
         };
-        let prompt = prompt_for(&req);
+        let prompt = prompt_for(&req, None, RungProtocol::Text);
         assert!(prompt.len() <= PROMPT_CHAR_BUDGET + 200);
         assert!(!prompt.contains("oldest"));
         assert!(prompt.contains("Tool output:\nCargo.toml"));
         assert!(prompt.contains("[called shell_run"));
         assert_eq!(req.messages[0].role, Role::User);
+    }
+
+    #[test]
+    fn a_template_rung_gets_the_tools_as_bare_functions() {
+        let template = "{{ messages[0].content }}|<tools>{{ tools|string }}</tools>|{{ messages[1].content }}";
+        let mut req = ChatRequest {
+            system: "sys".into(),
+            messages: vec![ChatMessage::user("list files")],
+            ..ChatRequest::default()
+        };
+        req.tools.push(ToolSpec {
+            name: "shell_run".into(),
+            description: "Run a shell command".into(),
+            parameters_json_schema: serde_json::json!({"type": "object"}),
+        });
+        let prompt = prompt_for(&req, Some(template), RungProtocol::Hermes);
+        assert!(prompt.starts_with("sys|<tools>[{"), "the system turn leads: {prompt}");
+        let tools = prompt
+            .split("<tools>")
+            .nth(1)
+            .and_then(|r| r.split("</tools>").next())
+            .expect("tools block");
+        assert!(tools.contains("\"name\":\"shell_run\"") || tools.contains("\"name\": \"shell_run\""),
+            "bare function objects, no OpenAI wrapper: {tools}");
+        assert!(!tools.contains("\"type\": \"function\""), "no wrapper: {tools}");
+        assert!(prompt.contains("list files"), "the user turn survives");
+    }
+
+    #[test]
+    fn a_chat_rung_gets_no_tools_in_its_template() {
+        let template = "{% if tools is not none %}TOOLS{% endif %}{{ messages[1].content }}";
+        let mut req = ChatRequest {
+            system: "sys".into(),
+            messages: vec![ChatMessage::user("hello")],
+            ..ChatRequest::default()
+        };
+        req.tools.push(ToolSpec {
+            name: "shell_run".into(),
+            description: "Run a shell command".into(),
+            parameters_json_schema: serde_json::json!({"type": "object"}),
+        });
+        let prompt = prompt_for(&req, Some(template), RungProtocol::Text);
+        assert!(!prompt.contains("TOOLS"), "a chat model is not offered tools: {prompt}");
     }
 }

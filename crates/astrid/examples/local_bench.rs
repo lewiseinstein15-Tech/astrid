@@ -6,10 +6,10 @@
 
 use std::time::Instant;
 
-use astrid_local_llm::{chatml_prompt, LocalEngine, TextGen, TurnRole};
+use astrid_local_llm::{chat_template, chatml_prompt, render_chat, LocalEngine, TextGen, TurnRole};
 use astrid_providers::{parse_hermes_tool_calls, parse_text_tool_call, HERMES_TOOL_PROTOCOL_PROMPT};
 
-const TOOL_SPEC: &str = r#"[{"type":"function","function":{"name":"shell_run","description":"Run a shell command","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}]"#;
+const TOOL_SPEC: &str = r#"[{"name":"shell_run","description":"Run a shell command","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]"#;
 
 struct Case {
     label: &'static str,
@@ -26,16 +26,32 @@ fn main() -> anyhow::Result<()> {
     };
     let hermes = args.get(3).map(|s| s == "hermes").unwrap_or(false);
 
+    let template = chat_template(gguf.as_ref()).ok().flatten();
+    if std::env::var("PRINT_TEMPLATE").is_ok() {
+        println!(
+            "template:\n{}",
+            template.as_deref().unwrap_or("<none in metadata>")
+        );
+    }
+
     let load_start = Instant::now();
+    let temp: f32 = std::env::var("TEMP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.2);
     let mut engine = LocalEngine::load(gguf.as_ref(), tok.as_ref(), 2048)?;
     let load_secs = load_start.elapsed().as_secs_f32();
     println!("load: {load_secs:.1} s");
 
     let base = "You are Astrid, a coding agent on a phone.";
-    let tool_system = format!(
-        "{base}{}",
-        HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", TOOL_SPEC)
-    );
+    let tool_system = if template.is_some() {
+        base.to_string()
+    } else {
+        format!(
+            "{base}{}",
+            HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", TOOL_SPEC)
+        )
+    };
     let cases = [
         Case {
             label: "chat/one-line",
@@ -47,6 +63,12 @@ fn main() -> anyhow::Result<()> {
             label: "tool/list-files",
             system: tool_system.clone(),
             user: "List the files in the current directory.",
+            wants_tool: true,
+        },
+        Case {
+            label: "tool/explicit",
+            system: tool_system.clone(),
+            user: "Run the shell command: ls -la",
             wants_tool: true,
         },
         Case {
@@ -68,10 +90,25 @@ fn main() -> anyhow::Result<()> {
         "case", "ttft", "tok/s", "out-tok", "secs"
     );
     for case in &cases {
-        let prompt = chatml_prompt(&case.system, &[(TurnRole::User, case.user.to_string())]);
+        let turns = [
+            (TurnRole::System, case.system.clone()),
+            (TurnRole::User, case.user.to_string()),
+        ];
+        let tools: Vec<serde_json::Value> = if case.wants_tool {
+            serde_json::from_str(TOOL_SPEC).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let prompt = match &template {
+            Some(t) => render_chat(t, &turns, &tools, false)?,
+            None => chatml_prompt(&case.system, &[(TurnRole::User, case.user.to_string())]),
+        };
+        if std::env::var("PRINT_PROMPT").is_ok() {
+            println!("\n--- prompt for {} ---\n{}", case.label, prompt);
+        }
         let start = Instant::now();
         let mut first: Option<f32> = None;
-        let out = engine.generate_stream(&prompt, 192, 0.2, 42, &mut |_delta| {
+        let out = engine.generate_stream(&prompt, 192, temp, 42, &mut |_delta| {
             if first.is_none() {
                 first = Some(start.elapsed().as_secs_f32());
             }

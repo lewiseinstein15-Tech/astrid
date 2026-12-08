@@ -12,3 +12,5 @@ candle-core = "0.11"
 candle-transformers = "0.11"
 tokenizers = { version = "0.23", default-features = false }
 tracing = { workspace = true }
+minijinja = "2"
+serde_json = { workspace = true }

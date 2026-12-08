@@ -506,12 +506,22 @@ impl ProviderLadder {
             // Text rungs lose the native tools and get the JSON-block
             // teaching prompt instead; Native rungs pass through untouched.
             let rung_protocol = provider.protocol();
-            let effective_req = match rung_protocol {
-                crate::protocol::RungProtocol::Text => crate::protocol::text_protocol_request(req),
-                crate::protocol::RungProtocol::Hermes => {
-                    crate::protocol::hermes_protocol_request(req)
+            // On-device rungs build their own prompt from the model's chat
+            // template, so hand them the request untouched — a transform here
+            // would bury the tools in the system message where the template
+            // never looks.
+            let effective_req = if provider.is_on_device() {
+                req.clone()
+            } else {
+                match rung_protocol {
+                    crate::protocol::RungProtocol::Text => {
+                        crate::protocol::text_protocol_request(req)
+                    }
+                    crate::protocol::RungProtocol::Hermes => {
+                        crate::protocol::hermes_protocol_request(req)
+                    }
+                    crate::protocol::RungProtocol::Native => req.clone(),
                 }
-                crate::protocol::RungProtocol::Native => req.clone(),
             };
             let started = Instant::now();
             model_calls += 1;

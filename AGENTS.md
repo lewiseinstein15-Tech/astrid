@@ -83,6 +83,15 @@
   lines, reply parsed from `<tool_call>` blocks, bare call objects accepted
   too); `Chat` or a hand-pointed GGUF → `Text`. `local.model_id` records
   which catalog entry is installed and is what the ladder reads.
+- The sampler's repetition window must hold ONLY generated tokens. Seeding it
+  with the tail of the prompt suppresses the identifiers a tool call has to
+  copy out of the prompt — it made Hammer answer `[{"name": "", ""}]` and look
+  like a model too small to use tools. Generated-only is the invariant.
+- Prefer the GGUF's own `tokenizer.chat_template` (`chat_template` +
+  `render_chat`, minijinja) over any hand-written prompt: it carries the
+  model's tool syntax, and Hammer's asks for a bare JSON list of calls, not
+  `<tool_call>` blocks. Pass `none`, not `[]`, when a turn has no tools, or
+  every prompt renders as a tool-calling turn.
 - Benchmark the engine with
   `cargo run -q --release --example local_bench -- <gguf> <tokenizer.json> [text|hermes]`.
   It prints load, TTFT, tokens/s and whether the tool prompt parsed. Numbers
