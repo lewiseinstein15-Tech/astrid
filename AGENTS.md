@@ -89,6 +89,12 @@
   before/after, never "the last assistant row"); the user's own row is shown
   optimistically and dropped when the store confirms it, so a long turn is
   not an answer with no question above it.
+- In-app updater (`android/.../Updater.kt`): checks
+  `releases/latest` for `lewiseinstein15-Tech/astrid`, offers only a
+  strictly newer tag, downloads the `*.apk` asset into `cacheDir/updates`,
+  verifies a `sha256: <hex>` line in the release body when present, and
+  hands the file to the system installer via FileProvider. A 404 means the
+  repo publishes no release yet — say that, do not call it up to date.
 - The sampler's repetition window must hold ONLY generated tokens. Seeding it
   with the tail of the prompt suppresses the identifiers a tool call has to
   copy out of the prompt — it made Hammer answer `[{"name": "", ""}]` and look

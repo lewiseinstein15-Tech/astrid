@@ -11,6 +11,9 @@
          so no provider could ever answer. This single line is why the model
          path never worked on Android. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The in-app updater hands a downloaded APK to the system installer.
+         Android still asks the user before anything is installed. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Long agent turns promote to a foreground service so Android cannot
          kill the app mid-task (Phase 4). specialUse is declared honestly:

@@ -31,9 +31,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ai.astrid.app.Updater
+import ai.astrid.app.UpdateState
 import uniffi.astrid_ffi.Bridge
 import uniffi.astrid_ffi.LadderRungRecord
 import uniffi.astrid_ffi.NetSelfTestCheck
@@ -536,6 +539,7 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
     val info = remember { bridge.appInfo() }
     val profile = remember { runCatching { bridge.permissionsProfile() }.getOrDefault("unknown") }
     val events = remember { runCatching { bridge.eventCount() }.getOrDefault(0u) }
+    val context = LocalContext.current
 
     ScreenScaffold("About", AccentSlate, onMenu) {
         Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -547,16 +551,95 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
             KitText("Audit log: $events events", TextMuted, 12, FontWeight.Medium)
         }
         SectionLabel("UPDATES", AccentSlate)
-        Card {
-            KitText("No update service is configured in this build.", TextPrimary, 13, FontWeight.Bold)
-            KitText(
-                "When an update channel exists, checking it will be an audit-logged action " +
-                    "like every other one here.",
-                TextMuted, 12, FontWeight.Medium
-            )
+        var update by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+        val scope = rememberCoroutineScope()
+        Card(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (val state = update) {
+                UpdateState.Idle -> {
+                    KitText("Check the public release page for a newer build.", TextMuted, 12, FontWeight.Medium)
+                    OutlineButton("Check for updates", AccentSlate, tag = "about/check-update") {
+                        update = UpdateState.Checking
+                        scope.launch {
+                            update = try {
+                                val found = withContext(Dispatchers.IO) { Updater.check(info.version) }
+                                if (found == null) UpdateState.UpToDate else UpdateState.Available(found)
+                            } catch (e: Updater.NoRelease) {
+                                UpdateState.Failed("No published release on GitHub yet.")
+                            } catch (e: Exception) {
+                                UpdateState.Failed(e.message ?: e::class.simpleName ?: "check failed")
+                            }
+                        }
+                    }
+                }
+                UpdateState.Checking ->
+                    KitText("Checking ${Updater.REPO}…", TextMuted, 12, FontWeight.Medium)
+                UpdateState.UpToDate -> {
+                    KitText("v${info.version} is the latest release.", AccentGreen, 12, FontWeight.Bold)
+                    OutlineButton("Check again", AccentSlate, tag = "about/check-update") {
+                        update = UpdateState.Idle
+                    }
+                }
+                is UpdateState.Available -> {
+                    KitText("${state.release.tag} is available.", TextPrimary, 13, FontWeight.Bold)
+                    if (state.release.notes.isNotBlank()) {
+                        KitText(state.release.notes.lines().take(6).joinToString("\n"), TextMuted, 11, FontWeight.Medium)
+                    }
+                    KitText(
+                        if (state.release.sha256 == null) "This release publishes no sha256; the download is not verified."
+                        else "sha256 published — the download is verified before install.",
+                        TextMuted, 11, FontWeight.Medium
+                    )
+                    OutlineButton("Download ${state.release.tag}", AccentOrange, tag = "about/download-update") {
+                        update = UpdateState.Downloading(0, 0)
+                        scope.launch {
+                            update = try {
+                                val dest = File(Updater.updatesDir(context), state.release.apkName)
+                                withContext(Dispatchers.IO) {
+                                    Updater.download(state.release.apkUrl, dest) { done, total ->
+                                        update = UpdateState.Downloading(done, total)
+                                    }
+                                }
+                                val published = state.release.sha256
+                                if (published != null && Updater.sha256(dest) != published) {
+                                    dest.delete()
+                                    UpdateState.Failed("download does not match the published sha256")
+                                } else {
+                                    UpdateState.Ready(dest)
+                                }
+                            } catch (e: Exception) {
+                                UpdateState.Failed(e.message ?: e::class.simpleName ?: "download failed")
+                            }
+                        }
+                    }
+                }
+                is UpdateState.Downloading -> {
+                    val pct = if (state.total > 0) (state.done * 100 / state.total).toInt() else -1
+                    KitText(
+                        if (pct >= 0) "Downloading… $pct%" else "Downloading… ${state.done / 1024} KiB",
+                        TextMuted, 12, FontWeight.Medium
+                    )
+                }
+                is UpdateState.Ready -> {
+                    KitText("Downloaded ${state.apk.name}. Android will ask before installing.", TextPrimary, 12, FontWeight.Bold)
+                    OutlineButton("Install", AccentGreen, tag = "about/install-update") {
+                        val fallback = Updater.installIntent(context, state.apk)
+                        if (fallback != null) {
+                            runCatching { context.startActivity(fallback) }
+                            update = UpdateState.Failed(
+                                "Allow \"install unknown apps\" for Astrid, then tap Install again."
+                            )
+                        }
+                    }
+                }
+                is UpdateState.Failed -> {
+                    KitText(state.reason, Danger, 12, FontWeight.Medium)
+                    OutlineButton("Try again", AccentSlate, tag = "about/check-update") {
+                        update = UpdateState.Idle
+                    }
+                }
+            }
         }
         SectionLabel("LAST PROBLEM", AccentSlate)
-        val context = LocalContext.current
         val problem = remember {
             runCatching { ai.astrid.app.Diagnostics.lastProblem(context) }
                 .getOrDefault("diagnostics unavailable")

@@ -3,4 +3,5 @@
     <files-path name="photos" path="photos/" />
     <files-path name="uploads" path="core/uploads/" />
     <cache-path name="picks" path="picks/" />
+    <cache-path name="updates" path="updates/" />
 </paths>
