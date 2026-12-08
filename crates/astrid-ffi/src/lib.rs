@@ -822,6 +822,20 @@ fn probe_endpoint(base_url: &str) -> BackendProbe {
 
 /// Host (and port) of a base_url. Returns (host, port) with the scheme
 /// default applied when the authority carries no explicit port.
+/// Agent-tuned catalog models speak hermes; chat models get the text
+/// protocol. A hand-pointed GGUF has no catalog id and defaults to text.
+fn local_protocol(local: &astrid_core::config::LocalModelConfig) -> astrid_providers::RungProtocol {
+    match local
+        .model_id
+        .as_deref()
+        .and_then(astrid_local_llm::catalog_entry)
+        .map(|e| e.kind)
+    {
+        Some(astrid_local_llm::ModelKind::Agent) => astrid_providers::RungProtocol::Hermes,
+        _ => astrid_providers::RungProtocol::Text,
+    }
+}
+
 fn host_of(base_url: &str) -> (String, u16) {
     let rest = base_url
         .strip_prefix("https://")
@@ -1080,12 +1094,14 @@ impl Bridge {
             }
         }
         let started = Instant::now();
+        let protocol = local_protocol(&cfg.providers.local);
         let provider = astrid_providers::LocalProvider::new(
             gguf,
             tok,
             cfg.providers.local.n_ctx,
             cfg.providers.local.max_tokens,
             cfg.providers.local.temperature,
+            protocol,
         );
         provider.warm().map_err(|e| BridgeError::Config { msg: e.to_string() })?;
         Ok(started.elapsed().as_millis() as u64)
@@ -1266,6 +1282,7 @@ impl Bridge {
             .ok_or(BridgeError::NoStore)?;
         let (mut cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
         cfg.data_dir = dir.clone();
+        cfg.providers.local.model_id = Some(entry.id.to_string());
         cfg.providers.local.model_path = Some(gguf.clone());
         cfg.providers.local.tokenizer_path = Some(tok.clone());
         cfg.validate()
@@ -1290,6 +1307,7 @@ impl Bridge {
             .ok_or(BridgeError::NoStore)?;
         let (mut cfg, _) = AstridConfig::load(&dir).unwrap_or_default();
         cfg.data_dir = dir.clone();
+        cfg.providers.local.model_id = None;
         cfg.providers.local.model_path = None;
         cfg.providers.local.tokenizer_path = None;
         cfg.validate()
@@ -1333,12 +1351,14 @@ impl Bridge {
             prompt.trim().to_string()
         };
         let local = cfg.providers.local.clone();
+        let protocol = local_protocol(&local);
         let provider = astrid_providers::local::LocalProvider::new(
             gguf,
             tok,
             local.n_ctx,
             local.max_tokens.min(96),
             local.temperature,
+            protocol,
         );
         let req = astrid_providers::chat::ChatRequest {
             system: "Answer in one short sentence.".into(),

@@ -103,6 +103,23 @@ pub struct ProviderLadder {
     local_first_token_timeout: Duration,
 }
 
+/// The tool protocol an on-device model speaks: agent-tuned entries emit
+/// hermes `<tool_call>` blocks, everything else gets the text protocol.
+#[cfg(feature = "local-llm")]
+fn local_protocol(cfg: &astrid_core::config::ProvidersConfig) -> crate::protocol::RungProtocol {
+    use astrid_local_llm::ModelKind;
+    match cfg
+        .local
+        .model_id
+        .as_deref()
+        .and_then(astrid_local_llm::catalog_entry)
+        .map(|e| e.kind)
+    {
+        Some(ModelKind::Agent) => crate::protocol::RungProtocol::Hermes,
+        _ => crate::protocol::RungProtocol::Text,
+    }
+}
+
 /// key_ref → env var value. An unset or EMPTY env var yields no key, which is
 /// valid: keyless lanes are first-class (PROTOCOLS.md §5).
 fn resolve_key(key_ref: &Option<String>) -> Option<String> {
@@ -145,13 +162,16 @@ impl ProviderLadder {
             {
                 rungs.push(Rung {
                     id: crate::local::LOCAL_RUNG_ID.to_string(),
-                    provider: Some(Arc::new(crate::local::LocalProvider::new(
-                        gguf.clone(),
-                        tokenizer.clone(),
-                        cfg.local.n_ctx,
-                        cfg.local.max_tokens,
-                        cfg.local.temperature,
-                    ))),
+                    provider: Some(Arc::new(
+                        crate::local::LocalProvider::new(
+                            gguf.clone(),
+                            tokenizer.clone(),
+                            cfg.local.n_ctx,
+                            cfg.local.max_tokens,
+                            cfg.local.temperature,
+                            local_protocol(cfg),
+                        ),
+                    )),
                     skip_reason: None,
                 });
             }
@@ -486,10 +506,12 @@ impl ProviderLadder {
             // Text rungs lose the native tools and get the JSON-block
             // teaching prompt instead; Native rungs pass through untouched.
             let rung_protocol = provider.protocol();
-            let effective_req = if rung_protocol == crate::protocol::RungProtocol::Text {
-                crate::protocol::text_protocol_request(req)
-            } else {
-                req.clone()
+            let effective_req = match rung_protocol {
+                crate::protocol::RungProtocol::Text => crate::protocol::text_protocol_request(req),
+                crate::protocol::RungProtocol::Hermes => {
+                    crate::protocol::hermes_protocol_request(req)
+                }
+                crate::protocol::RungProtocol::Native => req.clone(),
             };
             let started = Instant::now();
             model_calls += 1;

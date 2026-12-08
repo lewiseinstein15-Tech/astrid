@@ -155,6 +155,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "astrid-core",
+ "astrid-local-llm",
  "astrid-mcp",
  "astrid-memory",
  "astrid-openhands",

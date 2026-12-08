@@ -10,7 +10,8 @@ use astrid_core::{
 use astrid_mcp::McpClient;
 use astrid_memory::MemoryKernel;
 use astrid_providers::{
-    parse_text_tool_call, ChatMessage, ChatRequest, LadderStream, ProviderLadder, Role,
+    parse_hermes_tool_calls, parse_text_tool_call, ChatMessage, ChatRequest, LadderStream,
+    ProviderLadder, Role,
     RungProtocol, StreamItem, ToolCall, ToolSpec,
 };
 use astrid_tools::{ApprovalSink, DelegateSink, PluginTool, Tool, ToolCtx, ToolOutput, ToolRegistry};
@@ -856,6 +857,25 @@ impl Session {
                         .await;
                         effective_calls.push(ToolCall {
                             id: format!("textproto-{model_calls}"),
+                            name,
+                            arguments_json: args_json,
+                        });
+                    }
+                }
+            }
+            if effective_calls.is_empty() && protocol == RungProtocol::Hermes {
+                if let Some(text) = response.content.as_deref() {
+                    for (i, (name, args_json)) in
+                        parse_hermes_tool_calls(text).into_iter().enumerate()
+                    {
+                        self.narrate(
+                            turn_id,
+                            NarrationKind::Decision,
+                            format!("hermes tool call: {name}({})", truncate(&args_json, 120)),
+                        )
+                        .await;
+                        effective_calls.push(ToolCall {
+                            id: format!("hermes-{model_calls}-{i}"),
                             name,
                             arguments_json: args_json,
                         });

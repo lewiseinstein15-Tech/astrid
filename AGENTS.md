@@ -78,6 +78,15 @@
 - A backend switch probes the address first (`probe_backend`); an unreachable
   server is refused and the previous runtime keeps answering. The Providers
   card must render the probe result, never assume "answering".
+- Tool protocol is chosen per model: `CatalogEntry.kind == Agent` (Hammer,
+  Qwen3) → `RungProtocol::Hermes` (tools in the prompt as Qwen `<tools>`
+  lines, reply parsed from `<tool_call>` blocks, bare call objects accepted
+  too); `Chat` or a hand-pointed GGUF → `Text`. `local.model_id` records
+  which catalog entry is installed and is what the ladder reads.
+- Benchmark the engine with
+  `cargo run -q --release --example local_bench -- <gguf> <tokenizer.json> [text|hermes]`.
+  It prints load, TTFT, tokens/s and whether the tool prompt parsed. Numbers
+  in release notes must come from it, not from a guess.
 - The local decoder applies a repetition penalty (`REPEAT_WINDOW` 96,
   `REPEAT_PENALTY` 1.15) to a copy of the logits before sampling. Without it a
   360M model re-emits the same paragraph until `max_tokens`. Removing it is a

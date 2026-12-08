@@ -13,6 +13,10 @@ pub enum RungProtocol {
     /// Text protocol: the model writes one JSON block; the core parses it.
     /// (pollinations: native support unprovable today, quota-blocked.)
     Text,
+    /// Hermes/Qwen function calling: the model writes
+    /// `<tool_call>{"name": …, "arguments": {…}}</tool_call>` and may write
+    /// several. Agent-tuned local models (Hammer, Qwen3) are trained on it.
+    Hermes,
 }
 
 impl RungProtocol {
@@ -20,6 +24,7 @@ impl RungProtocol {
         match self {
             RungProtocol::Native => "native",
             RungProtocol::Text => "text",
+            RungProtocol::Hermes => "hermes",
         }
     }
 
@@ -28,6 +33,8 @@ impl RungProtocol {
     pub fn from_config_value(v: &str) -> Self {
         if v.eq_ignore_ascii_case("text") {
             RungProtocol::Text
+        } else if v.eq_ignore_ascii_case("hermes") {
+            RungProtocol::Hermes
         } else {
             RungProtocol::Native
         }
@@ -77,7 +84,7 @@ pub fn parse_text_tool_call(content: &str) -> Option<(String, String)> {
     let json_text = candidate.map(str::trim).map(str::to_string).or_else(|| {
         let trimmed = content.trim_end();
         if trimmed.ends_with('}') {
-            let start = trimmed.rfind('{')?;
+            let start = trimmed.find('{')?;
             Some(trimmed[start..].to_string())
         } else {
             None
@@ -109,6 +116,120 @@ pub fn text_protocol_request(req: &crate::chat::ChatRequest) -> crate::chat::Cha
     out.system = format!("{}{TEXT_TOOL_PROTOCOL_PROMPT}", out.system);
     out.tools = Vec::new();
     out
+}
+
+/// Appended to the system prompt for HERMES rungs. The tool specs keep their
+/// OpenAI shape; only the call format changes, because that is what the model
+/// was trained to emit.
+pub const HERMES_TOOL_PROTOCOL_PROMPT: &str = "\
+\n# Tools
+You have access to the following functions:
+<tools>
+{tools}
+</tools>
+If you choose to call a function ONLY reply in the following format with NO suffix:
+<tool_call>
+{\"name\": \"function_name\", \"arguments\": {\"argument\": \"value\"}}
+</tool_call>
+<IMPORTANT>
+Reminder:
+- Function calls MUST follow the specified format: an inner tool_call block
+  nested within the tags shown above.
+- Required parameters MUST be specified.
+- Do not include any text before or after the tool_call block.
+</IMPORTANT>";
+
+/// The wire-request transform for HERMES rungs: native tool specs move into
+/// the system prompt (the template the model expects), and `tools` is
+/// cleared so the request body carries no OpenAI `tools` array.
+pub fn hermes_protocol_request(req: &crate::chat::ChatRequest) -> crate::chat::ChatRequest {
+    let mut out = req.clone();
+    let tools = out
+        .tools
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters_json_schema,
+                }
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.system = format!(
+        "{}{}",
+        out.system,
+        HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", &tools)
+    );
+    out.tools = Vec::new();
+    out
+}
+
+/// Extract every hermes tool call from an assistant reply, in order.
+/// Accepts `arguments` as an object or as a JSON string (both appear in the
+/// wild), and tolerates a reply that never closes the block.
+pub fn parse_hermes_tool_calls(content: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut calls = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find(OPEN) {
+        let body = &rest[start + OPEN.len()..];
+        let (block, next) = match body.find(CLOSE) {
+            Some(end) => (&body[..end], &body[end + CLOSE.len()..]),
+            None => (body, ""),
+        };
+        rest = next;
+        if let Some(call) = hermes_call_from_json(block, false) {
+            calls.push(call);
+        }
+    }
+    if calls.is_empty() {
+        // Trained models sometimes emit the call object without the tags —
+        // seen from Hammer 2.1, which fences the bare JSON. The intent is
+        // unambiguous, so take the last object that looks like a call.
+        if let Some(call) = hermes_call_from_json(content, true) {
+            calls.push(call);
+        }
+    }
+    calls
+}
+
+/// One `{"name": …, "arguments": …}` object → `(name, arguments_json)`.
+fn hermes_call_from_json(text: &str, require_args: bool) -> Option<(String, String)> {
+    let cleaned = text.replace("```json", "```");
+    let value: serde_json::Value = match serde_json::from_str(cleaned.trim()) {
+        Ok(v) => v,
+        Err(_) => {
+            let trimmed = cleaned.trim();
+            let start = trimmed.find('{')?;
+            let end = trimmed.rfind('}')?;
+            if end <= start {
+                return None;
+            }
+            serde_json::from_str(&trimmed[start..=end]).ok()?
+        }
+    };
+    let name = value.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let args = value.get("arguments").or_else(|| value.get("parameters"));
+    if require_args && args.is_none() {
+        // Untagged JSON in prose often carries a "name" key that is not a
+        // call; only an explicit arguments object makes it one.
+        return None;
+    }
+    let args_json = match args.cloned() {
+        Some(serde_json::Value::String(s)) => s,
+        Some(other) => other.to_string(),
+        None => "{}".to_string(),
+    };
+    Some((name, args_json))
 }
 
 #[cfg(test)]
@@ -154,5 +275,77 @@ mod tests {
             RungProtocol::from_config_value("weird"),
             RungProtocol::Native
         );
+    }
+
+    #[test]
+    fn parses_hermes_blocks_in_order() {
+        let reply = "I will look around.\n<tool_call>\n{\"name\": \"shell_run\", \
+\"arguments\": {\"command\": \"ls -la\"}}\n</tool_call>";
+        let calls = parse_hermes_tool_calls(reply);
+        assert_eq!(calls.len(), 1, "one block, one call");
+        assert_eq!(calls[0].0, "shell_run");
+        assert!(calls[0].1.contains("ls -la"), "arguments keep their JSON: {}", calls[0].1);
+    }
+
+    #[test]
+    fn parses_several_calls_and_a_string_arguments_field() {
+        let reply = "<tool_call>{\"name\": \"a\", \"arguments\": \"{\\\"x\\\": 1}\"}</tool_call>\
+<tool_call>{\"name\": \"b\", \"arguments\": {\"y\": 2}}</tool_call>";
+        let calls = parse_hermes_tool_calls(reply);
+        assert_eq!(calls.len(), 2, "both blocks parse");
+        assert_eq!(calls[0].0, "a");
+        assert_eq!(calls[0].1, "{\"x\": 1}", "a string payload passes through as JSON text");
+        assert_eq!(calls[1].0, "b");
+    }
+
+    #[test]
+    fn plain_prose_is_not_a_tool_call() {
+        assert!(parse_hermes_tool_calls("The directory holds three files.").is_empty());
+        assert!(parse_hermes_tool_calls("<tool_call>not json</tool_call>").is_empty());
+        assert!(parse_hermes_tool_calls("<tool_call>{\"arguments\": {}}</tool_call>").is_empty(),
+            "a call with no name is not a call");
+    }
+
+    #[test]
+    fn hermes_request_moves_the_tools_into_the_system_prompt() {
+        let mut req = crate::chat::ChatRequest {
+            system: "You are Astrid.".into(),
+            messages: vec![crate::chat::ChatMessage {
+                role: crate::chat::Role::User,
+                content: "list the folder".into(),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            }],
+            tools: Vec::new(),
+            temperature: 0.2,
+            max_tokens: None,
+        };
+        req.tools = vec![crate::chat::ToolSpec {
+            name: "shell_run".into(),
+            description: "Run a shell command".into(),
+            parameters_json_schema: serde_json::json!({"type": "object"}),
+        }];
+        let out = hermes_protocol_request(&req);
+        assert!(out.tools.is_empty(), "no OpenAI tools array on a hermes rung");
+        assert!(out.system.contains("<tools>"), "specs are in the prompt");
+        assert!(out.system.contains("shell_run"), "the spec survives verbatim");
+        assert!(out.system.contains("<tool_call>"), "the call format is taught");
+        assert_eq!(out.messages.len(), req.messages.len(), "turns are untouched");
+    }
+
+    #[test]
+    fn accepts_a_bare_call_object_without_the_tags() {
+        // Hammer 2.1 fences the call object and never writes the tags.
+        let reply = "```\n{\"name\": \"shell_run\", \"arguments\": {\"command\": \"ls\"}}\n```";
+        let calls = parse_hermes_tool_calls(reply);
+        assert_eq!(calls.len(), 1, "an untagged call object still counts");
+        assert_eq!(calls[0].0, "shell_run");
+        assert!(calls[0].1.contains("ls"));
+    }
+
+    #[test]
+    fn untagged_json_without_arguments_is_not_a_call() {
+        assert!(parse_hermes_tool_calls("{\"name\": \"Astrid\"}").is_empty(),
+            "a name alone is data, not a call");
     }
 }

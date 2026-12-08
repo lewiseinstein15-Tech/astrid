@@ -12,6 +12,7 @@ name = "astrid"
 path = "src/main.rs"
 
 [dependencies]
+astrid-local-llm = { workspace = true }
 astrid-core = { workspace = true }
 astrid-memory = { workspace = true }
 astrid-workforce = { workspace = true }

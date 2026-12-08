@@ -16,7 +16,10 @@ pub use offline::OfflineProvider;
 #[cfg(feature = "local-llm")]
 pub use local::{LocalProvider, LOCAL_RUNG_ID};
 pub use openai::OpenAICompatProvider;
-pub use protocol::{parse_text_tool_call, RungProtocol, TEXT_TOOL_PROTOCOL_PROMPT};
+pub use protocol::{
+    parse_hermes_tool_calls, parse_text_tool_call, hermes_protocol_request, RungProtocol,
+    HERMES_TOOL_PROTOCOL_PROMPT, TEXT_TOOL_PROTOCOL_PROMPT,
+};
 
 /// Test-only hermetic HTTP mock: a hand-rolled HTTP/1.1 server on a tokio
 /// `TcpListener` bound to `127.0.0.1:0`. No new dependencies.

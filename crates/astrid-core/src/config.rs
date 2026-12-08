@@ -111,6 +111,11 @@ pub struct ProvidersConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LocalModelConfig {
+    /// Catalog id of the installed model ("hammer2.1-1.5b", …). Decides the
+    /// tool protocol: agent-tuned entries speak hermes, chat entries text.
+    /// Absent for a hand-pointed GGUF (TUI), which defaults to text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +142,7 @@ fn default_local_temperature() -> f32 {
 impl Default for LocalModelConfig {
     fn default() -> Self {
         Self {
+            model_id: None,
             model_path: None,
             tokenizer_path: None,
             n_ctx: default_local_n_ctx(),

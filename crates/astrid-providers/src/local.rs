@@ -37,6 +37,7 @@ pub struct LocalProvider {
     tokenizer: PathBuf,
     max_tokens: usize,
     temperature: f32,
+    protocol: RungProtocol,
     engine: Engine,
     load: Loader,
 }
@@ -48,6 +49,7 @@ impl LocalProvider {
         n_ctx: u32,
         max_tokens: u32,
         temperature: f32,
+        protocol: RungProtocol,
     ) -> Self {
         let gguf = gguf.into();
         let tokenizer = tokenizer.into();
@@ -58,6 +60,7 @@ impl LocalProvider {
             tokenizer,
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
+            protocol,
             engine,
             load: Arc::new(move || {
                 Ok(Box::new(LocalEngine::load(
@@ -83,6 +86,12 @@ impl LocalProvider {
         Ok(())
     }
 
+    /// Speak a different tool protocol (agent-tuned models use Hermes).
+    pub fn with_protocol(mut self, protocol: RungProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
     /// Test seam: supply any [`TextGen`] instead of loading a GGUF.
     pub fn with_loader(
         label: &Path,
@@ -95,6 +104,7 @@ impl LocalProvider {
             tokenizer: PathBuf::new(),
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
+            protocol: RungProtocol::Text,
             engine: Arc::new(Mutex::new(None)),
             load: Arc::new(load),
         }
@@ -107,10 +117,10 @@ impl Provider for LocalProvider {
         LOCAL_RUNG_ID
     }
 
-    /// A 360M–0.5B model cannot emit OpenAI `tool_calls`; the text protocol
-    /// (one JSON block at the end of a reply) is the only thing that works.
+    /// Chat-only models get the text protocol (one JSON block at the end of
+    /// a reply); agent-tuned ones emit hermes `<tool_call>` blocks natively.
     fn protocol(&self) -> RungProtocol {
-        RungProtocol::Text
+        self.protocol
     }
 
     fn describe(&self) -> String {

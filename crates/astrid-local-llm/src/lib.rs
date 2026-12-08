@@ -7,12 +7,22 @@
 use candle_core::quantized::gguf_file;
 use candle_core::{DType, Device, Tensor};
 use candle_transformers::generation::LogitsProcessor;
-use candle_transformers::models::{quantized_llama, quantized_qwen2};
+use candle_transformers::models::{quantized_llama, quantized_qwen2, quantized_qwen3};
 use std::fs::File;
 use std::path::Path;
 
 /// A model the app can download and run. The catalog is the single source of
 /// truth for both the FFI bridge and the Android UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelKind {
+    /// Chat only: it answers prose, and the TEXT protocol coaxes a JSON
+    /// block out of it when it needs a tool.
+    Chat,
+    /// Trained for function calling: it emits its own tool-call format, so
+    /// the rung speaks the hermes protocol and keeps the native tool specs.
+    Agent,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogEntry {
     pub id: &'static str,
@@ -22,6 +32,7 @@ pub struct CatalogEntry {
     pub tokenizer_url: &'static str,
     /// One line for the settings card.
     pub note: &'static str,
+    pub kind: ModelKind,
 }
 
 /// Repetition control for tiny models: tokens seen in the last N steps are
@@ -39,6 +50,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         gguf_url: "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
         tokenizer_url: "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/tokenizer.json",
         note: "smallest — chat and short answers, ~600 MB RAM",
+        kind: ModelKind::Chat,
     },
     CatalogEntry {
         id: "qwen2.5-0.5b",
@@ -47,6 +59,25 @@ pub const CATALOG: &[CatalogEntry] = &[
         gguf_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
         tokenizer_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/main/tokenizer.json",
         note: "better reasoning — ~1 GB RAM",
+        kind: ModelKind::Chat,
+    },
+    CatalogEntry {
+        id: "hammer2.1-1.5b",
+        name: "Hammer 2.1 1.5B",
+        bytes: 985_701_056,
+        gguf_url: "https://huggingface.co/QuentinGasparotto/Hammer2.1-1.5b-Q4_K_M-GGUF/resolve/main/hammer2.1-1.5b-q4_k_m.gguf",
+        tokenizer_url: "https://huggingface.co/MadeAgents/Hammer2.1-1.5b/resolve/main/tokenizer.json",
+        note: "agent — real tool calls, ~1.6 GB RAM · CC-BY-NC (personal use)",
+        kind: ModelKind::Agent,
+    },
+    CatalogEntry {
+        id: "qwen3-1.7b",
+        name: "Qwen3 1.7B",
+        bytes: 1_100_000_000,
+        gguf_url: "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen3-1.7B/resolve/main/tokenizer.json",
+        note: "agent — Apache 2.0, thinks before it answers, ~1.8 GB RAM",
+        kind: ModelKind::Agent,
     },
 ];
 
@@ -129,6 +160,7 @@ pub trait TextGen: Send {
 enum Weights {
     Llama(quantized_llama::ModelWeights),
     Qwen2(quantized_qwen2::ModelWeights),
+    Qwen3(quantized_qwen3::ModelWeights),
 }
 
 impl Weights {
@@ -136,6 +168,7 @@ impl Weights {
         match self {
             Self::Llama(m) => m.forward(x, pos),
             Self::Qwen2(m) => m.forward(x, pos),
+            Self::Qwen3(m) => m.forward(x, pos),
         }
     }
 
@@ -143,6 +176,7 @@ impl Weights {
         match self {
             Self::Llama(m) => m.clear_kv_cache(),
             Self::Qwen2(m) => m.clear_kv_cache(),
+            Self::Qwen3(m) => m.clear_kv_cache(),
         }
     }
 }
@@ -205,6 +239,12 @@ impl LocalEngine {
                 Weights::Qwen2(
                     quantized_qwen2::ModelWeights::from_gguf(content, &mut file, &device)
                         .map_err(|e| err("load qwen2 weights", e))?,
+                )
+            }
+            "qwen3" => {
+                Weights::Qwen3(
+                    quantized_qwen3::ModelWeights::from_gguf(content, &mut file, &device)
+                        .map_err(|e| err("load qwen3 weights", e))?,
                 )
             }
             _ => Weights::Llama(
