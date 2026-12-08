@@ -159,7 +159,7 @@ pub fn build_registry() -> Vec<CapabilityEntry> {
             "astrid-providers::offline", "OfflineProvider::chat", "both", STATUS_BUILT, "-", "fully offline",
             &["offline_describes_itself_as_local"], "docs/audit.md #19"),
         entry("builtin-tools", "15 builtin tools behind one registry", "A.8",
-            "fs_read/write/edit/ls/grep, shell_run, mem_*3, agent_delegate, capability_report, skills_list/load, web_fetch/search.",
+            "fs_read/write/edit/ls/grep, shell_run, mem_remember/recall/forget/dream, agent_delegate, capability_report, skills_list/load, web_fetch/search, github_repo/issues/comment.",
             "astrid-tools::builtin", "ToolRegistry::with_builtins", "both", STATUS_BUILT, "-", "web_* are the only egress",
             &["receipt_pairing_invariant_over_success_and_denial"], "docs/audit.md #21"),
         entry("dispatch-pipeline", "Eight-stage dispatch pipeline", "A.8",

@@ -150,11 +150,49 @@ impl Tool for MemForgetImage {
     }
 }
 
+/// The dream cycle as a tool: consolidation the model (or a schedule) can
+/// ask for, with a receipt of exactly what changed.
+pub struct MemDreamTool;
+
+#[async_trait]
+impl Tool for MemDreamTool {
+    fn name(&self) -> &str {
+        "mem_dream"
+    }
+    fn description(&self) -> &str {
+        "Consolidate memory: merge exact duplicates and link related pages. Never deletes."
+    }
+    fn risk(&self) -> Risk {
+        Risk::Medium
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn execute(&self, _args: &Value, ctx: &ToolCtx) -> Result<ToolOutput> {
+        let report = ctx.memory.dream()?;
+        Ok(ToolOutput {
+            content: report.summary(),
+            meta_json: Some(json!({
+                "scanned": report.scanned,
+                "merged": report.merged.len(),
+                "linked": report.linked.len(),
+            })),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::make_ctx;
     use astrid_core::Error;
+
+    #[tokio::test]
+    async fn dream_reports_nothing_to_do_on_a_quiet_store() {
+        let (ctx, _rx, _root) = make_ctx().await;
+        let out = MemDreamTool.execute(&json!({}), &ctx).await.unwrap();
+        assert!(out.content.contains("nothing to consolidate"), "{}", out.content);
+    }
 
     #[tokio::test]
     async fn remember_then_recall_roundtrip_via_real_kernel() {
