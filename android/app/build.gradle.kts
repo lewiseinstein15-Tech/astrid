@@ -100,6 +100,9 @@ dependencies {
     testImplementation(libs.jna.jvm)
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.compose.ui.test.manifest)
+    // The test-manifest AAR declares the host ComponentActivity; Robolectric
+    // reads the debug merged manifest, so it has to be on this configuration.
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.androidx.test.core)

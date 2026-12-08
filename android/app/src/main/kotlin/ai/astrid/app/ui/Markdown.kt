@@ -15,13 +15,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,6 +53,8 @@ sealed class MdBlock {
     data class Quote(val text: String) : MdBlock()
     data class Para(val text: String) : MdBlock()
     data class Table(val header: List<String>, val aligns: List<TableAlign>, val rows: List<List<String>>) : MdBlock()
+    /** Display math: `\[ ... \]` or `$$ ... $$`, possibly across lines. */
+    data class Math(val tex: String) : MdBlock()
     data object Rule : MdBlock()
 }
 
@@ -131,6 +138,37 @@ fun parseMarkdown(input: String): List<MdBlock> {
                     i++
                 }
                 blocks += MdBlock.Code(lang, body.toString().trimEnd())
+            }
+            trimmed.startsWith("\\[") || trimmed.startsWith("$$") -> {
+                flush()
+                val delim = if (trimmed.startsWith("\\[")) "\\]" else "$$"
+                val opener = if (delim == "\\]") "\\[" else "$$"
+                val sb = StringBuilder()
+                var first = trimmed.removePrefix(opener)
+                var closed = false
+                if (first.contains(delim)) {
+                    sb.append(first.substringBefore(delim))
+                    val rest = first.substringAfter(delim).trim()
+                    if (rest.isNotEmpty()) paragraph.append(rest)
+                    closed = true
+                } else {
+                    sb.append(first)
+                }
+                if (!closed) {
+                    i++
+                    while (i < lines.size) {
+                        val l = lines[i]
+                        if (l.contains(delim)) {
+                            sb.append(' ').append(l.substringBefore(delim))
+                            val rest = l.substringAfter(delim).trim()
+                            if (rest.isNotEmpty()) paragraph.append(rest)
+                            break
+                        }
+                        sb.append(' ').append(l)
+                        i++
+                    }
+                }
+                blocks += MdBlock.Math(sb.toString().trim())
             }
             trimmed.isEmpty() -> flush()
             RULE.matches(trimmed) -> {
@@ -278,13 +316,14 @@ fun MarkdownText(
                         else -> size + 1
                     }
                     MdText(
-                        inlineMarkdown(block.text, accent),
+                        block.text,
                         color,
                         px,
                         FontWeight.Bold,
+                        accent = accent,
                     )
                 }
-                is MdBlock.Para -> MdText(inlineMarkdown(block.text, accent), color, size, FontWeight.Normal)
+                is MdBlock.Para -> MdText(block.text, color, size, FontWeight.Normal, accent = accent)
                 is MdBlock.Quote -> Row {
                     Box(
                         Modifier
@@ -294,12 +333,13 @@ fun MarkdownText(
                     )
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
-                        MdText(inlineMarkdown(block.text, accent), TextMuted, size, FontWeight.Normal, italic = true)
+                        MdText(block.text, TextMuted, size, FontWeight.Normal, accent = accent, italic = true)
                     }
                 }
                 is MdBlock.Bullet -> MdListItem("•", block.indent, block.text, color, size, accent)
                 is MdBlock.Numbered -> MdListItem("${block.number}.", block.indent, block.text, color, size, accent)
                 is MdBlock.Table -> MdTable(block, color, size, accent)
+                is MdBlock.Math -> MathBlock(block.tex, color, size)
                 is MdBlock.Code -> Column(
                     Modifier
                         .fillMaxWidth()
@@ -310,12 +350,13 @@ fun MarkdownText(
                         .padding(10.dp)
                 ) {
                     MdText(
-                        AnnotatedString(block.text),
+                        block.text,
                         TextMuted,
                         size - 2,
                         FontWeight.Normal,
                         family = FontFamily.Monospace,
                         wrap = false,
+                        markdown = false,
                     )
                 }
                 MdBlock.Rule -> Box(
@@ -388,10 +429,11 @@ private fun MdCell(
         }
     ) {
         MdText(
-            inlineMarkdown(text, accent),
+            text,
             color,
             size,
             weight,
+            accent = accent,
             align = when (align) {
                 TableAlign.LEFT -> TextAlign.Start
                 TableAlign.CENTER -> TextAlign.Center
@@ -415,36 +457,81 @@ private fun MdListItem(
     accent: Color,
 ) {
     Row(Modifier.padding(start = (indent * 14).dp), verticalAlignment = Alignment.Top) {
-        MdText(AnnotatedString(marker), TextMuted, size, FontWeight.Bold, wrap = false)
+        MdText(marker, TextMuted, size, FontWeight.Bold, wrap = false, markdown = false)
         Spacer(Modifier.width(6.dp))
         Box(Modifier.weight(1f)) {
-            MdText(inlineMarkdown(text, accent), color, size, FontWeight.Normal)
+            MdText(text, color, size, FontWeight.Normal, accent = accent)
         }
     }
 }
 
 @Composable
-private fun MdText(
-    text: AnnotatedString,
+internal fun MdText(
+    text: String,
     color: Color,
     size: Int,
     weight: FontWeight,
+    accent: Color = AccentOrange,
     family: FontFamily = FontFamily.SansSerif,
     italic: Boolean = false,
     wrap: Boolean = true,
     align: TextAlign = TextAlign.Start,
+    markdown: Boolean = true,
 ) {
+    val style = TextStyle(
+        color = color,
+        fontSize = size.sp,
+        lineHeight = (size * 1.45).sp,
+        fontWeight = weight,
+        fontFamily = family,
+        fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+        textAlign = align,
+    )
+    val segments = remember(text, markdown) {
+        if (markdown) splitInlineMath(text) else listOf(InlineSegment.Text(text))
+    }
+    if (segments.none { it is InlineSegment.Math }) {
+        val annotated = remember(text, accent, markdown) {
+            if (markdown) inlineMarkdown(text, accent) else AnnotatedString(text)
+        }
+        BasicText(
+            text = annotated,
+            modifier = if (wrap) Modifier.fillMaxWidth() else Modifier,
+            style = style,
+        )
+        return
+    }
+    // Math rides inline as a placeholder: its size comes from the same layout
+    // the display blocks use, so a fraction is taller than the line, not
+    // squashed into it.
+    val builder = AnnotatedString.Builder()
+    val contents = mutableMapOf<String, InlineTextContent>()
+    val density = LocalDensity.current
+    segments.forEachIndexed { index, segment ->
+        when (segment) {
+            is InlineSegment.Text -> builder.append(inlineMarkdown(segment.text, accent))
+            is InlineSegment.Math -> {
+                val math = rememberInlineMath(segment.tex, size, color)
+                if (math == null) {
+                    builder.append(segment.tex)
+                } else {
+                    val id = "m$index"
+                    builder.appendInlineContent(id, plainTex(segment.tex))
+                    contents[id] = InlineTextContent(
+                        Placeholder(
+                            width = with(density) { math.widthPx.toSp() },
+                            height = with(density) { math.heightPx.toSp() },
+                            placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                        )
+                    ) { InlineMathCanvas(math, color) }
+                }
+            }
+        }
+    }
     BasicText(
-        text = text,
+        text = builder.toAnnotatedString(),
         modifier = if (wrap) Modifier.fillMaxWidth() else Modifier,
-        style = TextStyle(
-            color = color,
-            fontSize = size.sp,
-            lineHeight = (size * 1.45).sp,
-            fontWeight = weight,
-            fontFamily = family,
-            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
-            textAlign = align,
-        ),
+        style = style,
+        inlineContent = contents,
     )
 }

@@ -73,6 +73,15 @@
   `REPEAT_PENALTY` 1.15) to a copy of the logits before sampling. Without it a
   360M model re-emits the same paragraph until `max_tokens`. Removing it is a
   quality regression, not a cleanup.
+- Math is rendered, not printed. `ui/Math.kt` parses the LaTeX subset models
+  emit (fractions, roots, scripts, big operators with limits, `\boxed`, Greek)
+  into a tree, lays it out into a display list, and draws that. `parseMarkdown`
+  turns `\[..\]` / `$$..$$` into `MdBlock.Math`; `splitInlineMath` pulls
+  `\(..\)` / `$..$` out of prose and `MdText` embeds each as inline content
+  sized by the same layout. `parseTex` is total: a half-streamed `\frac{` must
+  keep rendering, and an unknown command shows its own name rather than
+  vanishing. Layout is pure (`Shaper` in, `MDraw` list out), so `MathTest`
+  asserts structure and sizes without a device.
 - Model answers are markdown: the transcript and the live bubble paint them
   with `ui/Markdown.kt` (`MarkdownText`), never as raw text. `parseMarkdown` /
   `inlineMarkdown` are pure and unit-tested in `MarkdownTest`.
