@@ -136,6 +136,15 @@ fun ChatScreen(
     // A send that threw (core wedged, store gone) used to vanish: the bubble
     // closed and nothing took its place. Say it in the chat, where it happened.
     var sendError by remember { mutableStateOf<String?>(null) }
+    // The face celebrates for a moment when a turn lands, then goes back to
+    // resting. The word stays "Ready" so the status line never lies.
+    var justSucceeded by remember { mutableStateOf(false) }
+    LaunchedEffect(traces.size) {
+        if (traces.isEmpty()) return@LaunchedEffect
+        justSucceeded = true
+        delay(1_600)
+        justSucceeded = false
+    }
     // Phase 4: long turns promote to a foreground service. The rationale is
     // asked once EVER — a per-composition flag re-popped the dialog on every
     // app start, blocking the screen mid-turn (the v0.1.5 complaint). The
@@ -295,7 +304,18 @@ fun ChatScreen(
             .background(Bg)
             .testTag("screen/Chat")
     ) {
-        Header(onMenu, sending)
+        // The face says what the turn is doing; the word beside it is the
+        // same sentence in one word.
+        val avatarState = when {
+            sendError != null -> AvatarState.ERROR
+            justSucceeded && !sending -> AvatarState.SUCCESS
+            stream.awaitingApproval -> AvatarState.ALERT
+            sending && stream.toolCards.isNotEmpty() -> AvatarState.WORKING
+            sending && stream.answer.isNotEmpty() -> AvatarState.SPEAKING
+            sending -> AvatarState.THINKING
+            else -> AvatarState.IDLE
+        }
+        Header(onMenu, avatarState, avatarWord(avatarState))
         StepBar(current = 1)
 
         LazyColumn(
@@ -723,8 +743,19 @@ private fun MenuItem(
     }
 }
 
+/** The word that rides beside the avatar. */
+fun avatarWord(state: AvatarState): String = when (state) {
+    AvatarState.THINKING -> "Thinking"
+    AvatarState.WORKING -> "Working"
+    AvatarState.SPEAKING -> "Speaking"
+    AvatarState.ALERT -> "Needs you"
+    AvatarState.ERROR -> "Error"
+    // Success keeps the word "Ready" — the face celebrates, the status is honest.
+    else -> "Ready"
+}
+
 @Composable
-private fun Header(onMenu: () -> Unit, working: Boolean) {
+private fun Header(onMenu: () -> Unit, avatar: AvatarState, word: String) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -751,10 +782,6 @@ private fun Header(onMenu: () -> Unit, working: Boolean) {
         Spacer(Modifier.width(8.dp))
         KitText("Astrid", TextPrimary, 18, FontWeight.Bold)
         Spacer(Modifier.weight(1f))
-        if (working) {
-            Chip("Working", AccentGreen)
-        } else {
-            Chip("Ready", AccentSlate)
-        }
+        AvatarPill(avatar, word)
     }
 }

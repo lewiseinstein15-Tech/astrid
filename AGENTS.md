@@ -73,6 +73,17 @@
   `REPEAT_PENALTY` 1.15) to a copy of the logits before sampling. Without it a
   360M model re-emits the same paragraph until `max_tokens`. Removing it is a
   quality regression, not a cleanup.
+- The header status is a face, not a chip: `ui/Avatar.kt` holds an
+  `AvatarState` -> target-parameter map, a machine that eases the live
+  parameters toward the target (exponential, frame-rate independent, so no
+  transition cuts), and a pure renderer that paints a 24x24 ARGB buffer. Never
+  give the eyes or the mouth a hard switch on a continuous value: the eased
+  value would snap mid-transition. The word beside the face comes from
+  `avatarWord`; `SUCCESS` deliberately keeps the word "Ready" so the status
+  text stays honest while the face celebrates. The frame clock is
+  `withInfiniteAnimationFrameNanos` and it is off under Robolectric
+  (`Build.FINGERPRINT == "robolectric"`), because an endless frame loop never
+  lets `waitForIdle` settle — tests drive `AvatarMachine.tick` directly.
 - Math is rendered, not printed. `ui/Math.kt` parses the LaTeX subset models
   emit (fractions, roots, scripts, big operators with limits, `\boxed`, Greek)
   into a tree, lays it out into a display list, and draws that. `parseMarkdown`
