@@ -242,6 +242,11 @@ fun ChatScreen(
         pendingUser = reconcilePending(pendingUser, stored)
         traceTargetId(assistantIdsBefore, messages)?.let { id ->
             traces = traces + (id to finished)
+            val reply = messages.firstOrNull { it.id == id }?.text
+            if (!reply.isNullOrBlank()) {
+                // A notification is cosmetic; it must never fail a turn.
+                runCatching { ai.astrid.app.TurnNotifier.done(context, reply) }
+            }
         }
         pendingSend = null
     }

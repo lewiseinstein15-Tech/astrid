@@ -103,6 +103,10 @@
 - Connectors are allowlisted, never generic: the GitHub tools hit
   `api.github.com` paths built from a validated `owner/name`, with the token
   from `GITHUB_TOKEN` or `<data_dir>/secrets/github_token`.
+- Background turns must announce themselves: `AppVisibility` is set from
+  MainActivity's start/stop, and `TurnNotifier.done` posts only when the app
+  is not visible. A notification failure is caught — it must never fail a
+  turn. The Live trace groups receipts by calendar day (`groupEventsByDay`).
 - The sampler's repetition window must hold ONLY generated tokens. Seeding it
   with the tail of the prompt suppresses the identifiers a tool call has to
   copy out of the prompt — it made Hammer answer `[{"name": "", ""}]` and look

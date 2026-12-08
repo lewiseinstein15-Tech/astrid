@@ -24,6 +24,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import uniffi.astrid_ffi.Bridge
+import uniffi.astrid_ffi.EventRecord
 
 /**
  * The list screens, all REAL — every row comes from the bridge:
@@ -37,6 +38,44 @@ import uniffi.astrid_ffi.Bridge
 private fun timeLabel(ms: Long): String =
     SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(ms))
 
+
+/** One day of receipts, newest first like the stream it came from. */
+data class EventDay(val label: String, val events: List<EventRecord>)
+
+private fun dayStart(ms: Long): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = ms
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+/**
+ * Group the audit stream by calendar day so a long session reads as a
+ * timeline instead of one undifferentiated wall. Order is preserved: the
+ * groups follow the first event seen for each day.
+ */
+fun groupEventsByDay(
+    events: List<EventRecord>,
+    nowMs: Long = System.currentTimeMillis(),
+): List<EventDay> {
+    val today = dayStart(nowMs)
+    val yesterday = dayStart(today - 1)
+    val groups = LinkedHashMap<Long, MutableList<EventRecord>>()
+    for (event in events) {
+        val day = dayStart((event.createdAt * 1000u).toLong())
+        groups.getOrPut(day) { mutableListOf() }.add(event)
+    }
+    return groups.map { (day, items) ->
+        val label = when (day) {
+            today -> "Today"
+            yesterday -> "Yesterday"
+            else -> SimpleDateFormat("MMM d", Locale.US).format(Date(day))
+        }
+        EventDay(label, items)
+    }
+}
+
 /** 06 — Live trace: the core's real receipt stream, newest first. */
 @Composable
 fun LiveTraceScreen(bridge: Bridge, onMenu: () -> Unit) {
@@ -46,16 +85,19 @@ fun LiveTraceScreen(bridge: Bridge, onMenu: () -> Unit) {
         if (events.isEmpty()) {
             Card { KitText("No events yet — send a chat message to see real receipts.", TextMuted, 13, FontWeight.Medium) }
         }
-        events.forEach { event ->
-            Card {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Dot(AccentAmber)
-                    Spacer(Modifier.width(8.dp))
-                    KitText(event.kind, AccentAmber, 12, FontWeight.Bold)
-                    Spacer(Modifier.weight(1f))
-                    KitText(timeLabel((event.createdAt * 1000u).toLong()), TextMuted, 11, FontWeight.Medium)
+        groupEventsByDay(events).forEach { day ->
+            SectionLabel("${day.label.uppercase()} · ${day.events.size}", AccentAmber)
+            day.events.forEach { event ->
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Dot(AccentAmber)
+                        Spacer(Modifier.width(8.dp))
+                        KitText(event.kind, AccentAmber, 12, FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        KitText(timeLabel((event.createdAt * 1000u).toLong()), TextMuted, 11, FontWeight.Medium)
+                    }
+                    KitText(event.text, TextMuted, 12, FontWeight.Medium)
                 }
-                KitText(event.text, TextMuted, 12, FontWeight.Medium)
             }
         }
     }

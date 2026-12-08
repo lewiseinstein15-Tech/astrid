@@ -58,6 +58,17 @@ object AstridBridge {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        ai.astrid.app.AppVisibility.visible = true
+        ai.astrid.app.TurnNotifier.cancel(this)
+    }
+
+    override fun onStop() {
+        ai.astrid.app.AppVisibility.visible = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
