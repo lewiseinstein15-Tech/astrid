@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.astrid_ffi.BackendProbe
 import uniffi.astrid_ffi.Bridge
 import uniffi.astrid_ffi.LocalModelRecord
 import java.io.File
@@ -137,6 +139,20 @@ fun OnDeviceModelSection(bridge: Bridge, onLadderChanged: () -> Unit) {
     // If it is unavailable, say so — downloading into a guessed directory is
     // how a 271 MB file ends up somewhere the core never looks.
     var modelsDir by remember { mutableStateOf(runCatching { bridge.localModelsDir() }.getOrNull()) }
+    // The card below used to assert the server was answering whenever the
+    // backend was openhands. On a phone pointed at 127.0.0.1 that was false.
+    var probe by remember { mutableStateOf<BackendProbe?>(null) }
+
+    LaunchedEffect(backend) {
+        if (backend == "openhands") {
+            val url = runCatching { bridge.backendInfo().baseUrl }.getOrDefault("")
+            probe = withContext(Dispatchers.IO) {
+                runCatching { bridge.probeBackend(url) }.getOrNull()
+            }
+        } else {
+            probe = null
+        }
+    }
 
     fun refresh() {
         models = runCatching { bridge.localModels() }.getOrDefault(models)
@@ -152,10 +168,25 @@ fun OnDeviceModelSection(bridge: Bridge, onLadderChanged: () -> Unit) {
         // consulted by the native agent. Without this line "I downloaded it
         // and nothing changed" looks like a broken download.
         Card {
-            KitText("The OpenHands agent server is answering", AccentAmber, 14, FontWeight.Bold)
+            val reachable = probe?.reachable
             KitText(
-                "Turns go to the server and its model, so this on-device model is never asked. " +
-                    "Switch to the native agent to chat with it on the phone.",
+                when (reachable) {
+                    null -> "Checking the agent server…"
+                    true -> "The OpenHands agent server is answering"
+                    false -> "The agent server is not reachable"
+                },
+                if (reachable == false) Danger else AccentAmber,
+                14,
+                FontWeight.Bold
+            )
+            KitText(
+                if (reachable == false) {
+                    "Turns are failing: ${probe?.detail}. Switch to the native agent to chat " +
+                        "with the on-device model."
+                } else {
+                    "Turns go to the server and its model, so this on-device model is never asked. " +
+                        "Switch to the native agent to chat with it on the phone."
+                },
                 TextMuted, 12, FontWeight.Medium
             )
             FilledButton("Use the native agent", AccentAmber, tag = "local/use-native") {
@@ -252,7 +283,15 @@ fun OnDeviceModelSection(bridge: Bridge, onLadderChanged: () -> Unit) {
                                     bridge.installLocalModel(model.id, files.gguf.path, files.tokenizer.path)
                                 }
                                 models = updated
-                                message = "${model.name} downloaded and selected — ask it something in Chat."
+                                val warmMs = runCatching {
+                                    withContext(Dispatchers.IO) { bridge.warmLocalModel() }
+                                }.getOrNull()
+                                message = if (warmMs != null) {
+                                    "${model.name} downloaded, selected and loaded in " +
+                                        "${warmMs.toDouble() / 1000.0}s — ask it something in Chat."
+                                } else {
+                                    "${model.name} downloaded and selected — ask it something in Chat."
+                                }
                                 refresh()
                             } catch (e: Exception) {
                                 message = "Download failed: ${e.message ?: e::class.simpleName}"
@@ -283,7 +322,17 @@ fun OnDeviceModelSection(bridge: Bridge, onLadderChanged: () -> Unit) {
                                     )
                                 }
                             }
-                            res.onSuccess { models = it; message = "${model.name} is in use now." }
+                            res.onSuccess {
+                                models = it
+                                val warmMs = runCatching {
+                                    withContext(Dispatchers.IO) { bridge.warmLocalModel() }
+                                }.getOrNull()
+                                message = if (warmMs != null) {
+                                    "${model.name} is in use and loaded in ${warmMs.toDouble() / 1000.0}s."
+                                } else {
+                                    "${model.name} is in use now."
+                                }
+                            }
                                 .onFailure { message = "Could not activate: ${it.message}" }
                             busy = null
                             refresh()

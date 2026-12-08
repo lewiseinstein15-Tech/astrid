@@ -152,6 +152,9 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
                 runCatching { bridge.appendEvent("backend.saved", it.kind) }
             }.onFailure { e ->
                 result = "Save failed: ${e.message}"
+                // The switch was refused, so the runtime did not change:
+                // re-read it instead of leaving the card on a stale value.
+                info = runCatching { bridge.backendInfo() }.getOrNull()
             }
             busy = false
         }
@@ -193,6 +196,21 @@ fun BackendScreen(bridge: Bridge, onMenu: () -> Unit) {
             tag = "backend/llm-key",
             secret = true
         ) { llmKey = it }
+        OutlineButton("Check reachability", AccentSlate, tag = "backend/probe") {
+            if (busy) return@OutlineButton
+            scope.launch {
+                busy = true
+                val p = withContext(Dispatchers.IO) {
+                    runCatching { bridge.probeBackend(baseUrl.trim()) }.getOrNull()
+                }
+                result = when {
+                    p == null -> "Could not run the check."
+                    p.reachable -> "Reachable — ${p.detail} in ${p.ms} ms."
+                    else -> "Not reachable — ${p.detail}. Turns would fail; the switch will be refused."
+                }
+                busy = false
+            }
+        }
         FilledButton(
             if (busy) "Restarting the core…" else "Use OpenHands",
             AccentOrange,

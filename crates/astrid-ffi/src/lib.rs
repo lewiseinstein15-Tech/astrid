@@ -56,6 +56,17 @@ pub struct BackendInfo {
     pub has_llm_key: bool,
 }
 
+/// Whether the configured agent server can actually be reached from this
+/// device. Settings shows this instead of assuming: a phone pointed at
+/// 127.0.0.1 is pointed at itself, and claiming it is "answering" there is
+/// how a dead backend kept serving every turn.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BackendProbe {
+    pub reachable: bool,
+    pub detail: String,
+    pub ms: u64,
+}
+
 /// Why a bridge call failed. Kotlin renders these in the trace, never
 /// silently swallows them.
 #[derive(Debug, uniffi::Error)]
@@ -764,6 +775,51 @@ fn err_chain(e: &(dyn std::error::Error + 'static)) -> String {
     s
 }
 
+/// Can this device open a TCP connection to the endpoint? A closed port or
+/// a loopback address on the phone itself answers "no" in milliseconds,
+/// which is the whole point: the settings screen must not claim a server is
+/// answering when the socket says otherwise.
+fn probe_endpoint(base_url: &str) -> BackendProbe {
+    let (host, port) = host_of(base_url);
+    let started = Instant::now();
+    if host.trim().is_empty() {
+        return BackendProbe {
+            reachable: false,
+            detail: format!("`{base_url}` has no host"),
+            ms: 0,
+        };
+    }
+    let addr = match (host.as_str(), port).to_socket_addrs() {
+        Ok(mut addrs) => addrs.next(),
+        Err(e) => {
+            return BackendProbe {
+                reachable: false,
+                detail: format!("cannot resolve {host}: {e}"),
+                ms: started.elapsed().as_millis() as u64,
+            }
+        }
+    };
+    let Some(addr) = addr else {
+        return BackendProbe {
+            reachable: false,
+            detail: format!("{host} resolved to no address"),
+            ms: started.elapsed().as_millis() as u64,
+        };
+    };
+    match std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+        Ok(_) => BackendProbe {
+            reachable: true,
+            detail: format!("connected to {addr}"),
+            ms: started.elapsed().as_millis() as u64,
+        },
+        Err(e) => BackendProbe {
+            reachable: false,
+            detail: err_chain(&e),
+            ms: started.elapsed().as_millis() as u64,
+        },
+    }
+}
+
 /// Host (and port) of a base_url. Returns (host, port) with the scheme
 /// default applied when the authority carries no explicit port.
 fn host_of(base_url: &str) -> (String, u16) {
@@ -995,6 +1051,46 @@ impl Bridge {
         Ok(backend_info_of(&cfg))
     }
 
+    /// Probe the agent server's address from this device. The settings screen
+    /// shows the answer instead of assuming the server is answering.
+    pub fn probe_backend(&self, base_url: String) -> BackendProbe {
+        probe_endpoint(base_url.trim())
+    }
+
+    /// Load the on-device model now rather than inside the first turn.
+    /// Blocking (seconds to tens of seconds); the caller runs it off the UI
+    /// thread. Returns how long the load took.
+    pub fn warm_local_model(&self) -> Result<u64, BridgeError> {
+        let dir = self.attached_data_dir()?;
+        let (cfg, _) = AstridConfig::load(&dir)
+            .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        let (Some(gguf), Some(tok)) = (
+            cfg.providers.local.model_path.clone(),
+            cfg.providers.local.tokenizer_path.clone(),
+        ) else {
+            return Err(BridgeError::Config {
+                msg: "no on-device model is active".into(),
+            });
+        };
+        for p in [&gguf, &tok] {
+            if !p.is_file() {
+                return Err(BridgeError::Config {
+                    msg: format!("model file missing: {}", p.display()),
+                });
+            }
+        }
+        let started = Instant::now();
+        let provider = astrid_providers::LocalProvider::new(
+            gguf,
+            tok,
+            cfg.providers.local.n_ctx,
+            cfg.providers.local.max_tokens,
+            cfg.providers.local.temperature,
+        );
+        provider.warm().map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        Ok(started.elapsed().as_millis() as u64)
+    }
+
     /// Switch the agent runtime and persist it to `<data_dir>/config.toml`.
     /// Non-empty keys are written to app-private files (0600); an empty key
     /// keeps the stored one, so re-saving without retyping works. The core is
@@ -1044,6 +1140,24 @@ impl Bridge {
                         msg: "OpenHands needs the agent server URL and a model id \
                               (or a provider in Settings > Providers)"
                             .into(),
+                    });
+                }
+                // A server this device cannot reach must never become the
+                // backend: saving it makes every turn fail on a connection
+                // error, and the old build then told the user it was
+                // "answering" anyway.
+                let probe = probe_endpoint(base);
+                if !probe.reachable {
+                    return Err(BridgeError::Config {
+                        msg: format!(
+                            "{} is not reachable from this device ({}). Nothing was changed — {} still answers.",
+                            base,
+                            probe.detail,
+                            match cfg.agent.backend {
+                                AgentBackend::Native => "the native agent",
+                                AgentBackend::Openhands => "the current OpenHands server",
+                            }
+                        ),
                     });
                 }
                 let secrets = dir.join("secrets");
@@ -2393,6 +2507,7 @@ impl Bridge {
                         local_only: false,
                         local,
                         first_token_timeout_secs: first_token_timeout_secs.max(1),
+                        local_first_token_secs: cfg.providers.local_first_token_secs,
                         providers: [(
                             pcfg.name.clone(),
                             ProviderConfig {
@@ -2624,6 +2739,47 @@ mod stream_ring_tests {
 mod tests {
     use super::*;
 
+    /// A failed switch must not become the backend: before this, saving an
+    /// unreachable server left every later turn failing on connect while the
+    /// Providers card still said the server was answering.
+    #[test]
+    fn configure_backend_refuses_an_unreachable_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        let err = b
+            .configure_backend(
+                "openhands".into(),
+                "http://127.0.0.1:1".into(),
+                "test/model".into(),
+                String::new(),
+                String::new(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not reachable"), "got: {err}");
+        assert!(err.contains("native agent"), "must say what still answers: {err}");
+        assert_eq!(b.backend_info().unwrap().kind, "native");
+        assert!(!dir.path().join("secrets/openhands-session.key").exists());
+    }
+
+    #[test]
+    fn probe_reports_a_closed_port_and_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        assert!(!b.probe_backend("http://127.0.0.1:1".into()).reachable);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        assert!(b.probe_backend(url).reachable);
+    }
+
     #[test]
     fn configure_backend_persists_keys_and_rebuilds() {
         let dir = tempfile::tempdir().unwrap();
@@ -2633,13 +2789,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b.backend_info().unwrap().kind, "native");
+        // The switch now probes the address first, so the test server has to
+        // exist: any listening socket proves reachability.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
 
         // A default agent server runs without auth: switching with empty key
         // fields must succeed and store no session key.
         let info = b
             .configure_backend(
                 "openhands".into(),
-                "http://127.0.0.1:9".into(),
+                url.clone(),
                 "test/model".into(),
                 String::new(),
                 String::new(),
@@ -2652,7 +2812,7 @@ mod tests {
         let info = b
             .configure_backend(
                 "openhands".into(),
-                "http://127.0.0.1:9".into(),
+                url.clone(),
                 "test/model".into(),
                 "SUPERSECRETSESSIONKEY".into(),
                 "SUPERSECRETLLMKEY".into(),
@@ -2660,7 +2820,7 @@ mod tests {
             .unwrap();
         assert_eq!(info.kind, "openhands");
         assert!(info.has_session_key && info.has_llm_key);
-        assert_eq!(info.base_url, "http://127.0.0.1:9");
+        assert_eq!(info.base_url, url.as_str());
 
         let cfg_raw = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(cfg_raw.contains("openhands"));
@@ -2686,14 +2846,14 @@ mod tests {
         let info = b
             .configure_backend(
                 "openhands".into(),
-                "http://127.0.0.1:9".into(),
+                url.clone(),
                 String::new(),
                 String::new(),
                 String::new(),
             )
             .unwrap();
         assert_eq!(info.model, "llama-3.1-8b-instant");
-        assert_eq!(info.base_url, "http://127.0.0.1:9");
+        assert_eq!(info.base_url, url.as_str());
         assert!(info.has_llm_key);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("secrets/openhands-llm.key")).unwrap(),

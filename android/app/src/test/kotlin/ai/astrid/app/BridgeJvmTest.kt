@@ -201,4 +201,22 @@ class BridgeJvmTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * The settings screen shows this instead of assuming: a phone pointed at
+     * 127.0.0.1 points at itself, and the old build said the server was
+     * "answering" there while every turn failed on connect.
+     */
+    @Test
+    fun probeBackendDistinguishesADeadPortFromALiveOne() {
+        val bridge = Bridge()
+        val dead = bridge.probeBackend("http://127.0.0.1:1")
+        assertTrue(!dead.reachable, "a closed port must not read as reachable")
+
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            val live = bridge.probeBackend("http://127.0.0.1:${server.localPort}")
+            assertTrue(live.reachable, "a listening socket must read as reachable: ${live.detail}")
+            assertTrue(live.ms < 3_000uL, "the probe must be fast, took ${live.ms} ms")
+        }
+    }
 }

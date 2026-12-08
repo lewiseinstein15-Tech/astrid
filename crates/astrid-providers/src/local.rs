@@ -21,6 +21,17 @@ const PROMPT_CHAR_BUDGET: usize = 12_000;
 type Engine = Arc<Mutex<Option<Box<dyn TextGen>>>>;
 type Loader = Arc<dyn Fn() -> Result<Box<dyn TextGen>> + Send + Sync>;
 
+/// One loaded engine per model file, shared process-wide. The settings
+/// screen warms the model through a provider of its own; without this the
+/// ladder's provider would still pay the load inside the first turn.
+fn shared_engine(gguf: &Path) -> Engine {
+    static ENGINES: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, Engine>>> =
+        std::sync::OnceLock::new();
+    let map = ENGINES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(map.entry(gguf.to_path_buf()).or_default())
+}
+
 pub struct LocalProvider {
     gguf: PathBuf,
     tokenizer: PathBuf,
@@ -41,12 +52,13 @@ impl LocalProvider {
         let gguf = gguf.into();
         let tokenizer = tokenizer.into();
         let (load_gguf, load_tokenizer) = (gguf.clone(), tokenizer.clone());
+        let engine = shared_engine(&gguf);
         Self {
             gguf,
             tokenizer,
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
-            engine: Arc::new(Mutex::new(None)),
+            engine,
             load: Arc::new(move || {
                 Ok(Box::new(LocalEngine::load(
                     &load_gguf,
@@ -55,6 +67,20 @@ impl LocalProvider {
                 )?) as Box<dyn TextGen>)
             }),
         }
+    }
+
+    /// Load the model now instead of on the first turn. Blocking, so callers
+    /// run it on a worker thread; a warm engine turns the first real turn's
+    /// first token from load-bound into prefill-bound.
+    pub fn warm(&self) -> Result<()> {
+        let mut guard = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Provider("on-device model lock poisoned".into()))?;
+        if guard.is_none() {
+            *guard = Some((self.load)()?);
+        }
+        Ok(())
     }
 
     /// Test seam: supply any [`TextGen`] instead of loading a GGUF.
@@ -97,6 +123,10 @@ impl Provider for LocalProvider {
     }
 
     fn is_local(&self) -> bool {
+        true
+    }
+
+    fn is_on_device(&self) -> bool {
         true
     }
 

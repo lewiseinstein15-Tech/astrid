@@ -69,6 +69,15 @@
 - The ladder commits on a rung's FIRST stream item within
   `first_token_timeout_secs`, so the local rung streams deltas
   (`TextGen::generate_stream`) instead of returning one late `Final`.
+  In-process rungs use `local_first_token_secs` instead, selected by
+  `Provider::is_on_device` — NOT `is_local`, which also covers a llama.cpp or
+  Ollama on loopback that answers as fast as any server. Judging a GGUF load
+  by the 30 s network budget is what made every phone turn slide to a remote
+  rung. The loaded engine is shared per model path (`shared_engine`), so
+  `warmLocalModel()` warms the same engine the ladder will use.
+- A backend switch probes the address first (`probe_backend`); an unreachable
+  server is refused and the previous runtime keeps answering. The Providers
+  card must render the probe result, never assume "answering".
 - The local decoder applies a repetition penalty (`REPEAT_WINDOW` 96,
   `REPEAT_PENALTY` 1.15) to a copy of the logits before sampling. Without it a
   360M model re-emits the same paragraph until `max_tokens`. Removing it is a

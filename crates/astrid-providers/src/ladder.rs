@@ -99,6 +99,8 @@ pub struct ProviderLadder {
     /// 0.1.6.2: bound on how long a rung may take to produce its FIRST
     /// stream item before the ladder narrates a failure and slides.
     first_token_timeout: Duration,
+    /// Same bound for on-device rungs, which pay CPU load and prefill first.
+    local_first_token_timeout: Duration,
 }
 
 /// key_ref → env var value. An unset or EMPTY env var yields no key, which is
@@ -245,6 +247,19 @@ impl ProviderLadder {
             rungs,
             health: Mutex::new(HashMap::new()),
             first_token_timeout: Duration::from_secs(cfg.first_token_timeout_secs.max(1)),
+            local_first_token_timeout: Duration::from_secs(cfg.local_first_token_secs.max(1)),
+        }
+    }
+
+    /// How long a rung gets to prove itself. An on-device rung loads the
+    /// model and prefills on the CPU before its first token; judging it by
+    /// the network budget is what made every local turn slide to a remote
+    /// rung on the phone.
+    fn first_token_budget(&self, provider: &dyn Provider) -> Duration {
+        if provider.is_on_device() {
+            self.local_first_token_timeout
+        } else {
+            self.first_token_timeout
         }
     }
 
@@ -498,13 +513,16 @@ impl ProviderLadder {
             // bounded by the FIRST-TOKEN timeout (0.1.6.2): a rung that
             // connects but never produces its first item must not hold the
             // turn hostage (the 0.1.6.x phone stuck on `thinking` for up to
-            // the 300 s request timeout per rung).
-            let proven = tokio::time::timeout(self.first_token_timeout, rx.recv()).await;
+            // the 300 s request timeout per rung). On-device rungs get their
+            // own, longer bound: loading and prefilling a GGUF is CPU work
+            // that no network budget can cover.
+            let budget = self.first_token_budget(provider.as_ref());
+            let proven = tokio::time::timeout(budget, rx.recv()).await;
             match proven {
                 Err(_elapsed) => {
                     let e = format!(
                         "did not answer within {} s (first-token timeout)",
-                        self.first_token_timeout.as_secs()
+                        budget.as_secs()
                     );
                     self.note_failure(&rung.id, &e).await;
                     attempts.push(AttemptRecord {
@@ -608,6 +626,33 @@ mod tests {
     use super::*;
     use crate::chat::{ChatMessage, ToolSpec};
 
+    /// A phone spends tens of seconds loading a GGUF and prefilling before
+    /// its first token. Judging that by the 30 s network budget is what made
+    /// every local turn slide to a remote rung.
+    #[cfg(feature = "local-llm")]
+    #[test]
+    fn on_device_rungs_get_a_longer_first_token_budget() {
+        let mut cfg = astrid_core::config::ProvidersConfig::default();
+        cfg.first_token_timeout_secs = 30;
+        cfg.local_first_token_secs = 180;
+        let ladder = ProviderLadder::from_config(&cfg);
+        let local = crate::local::LocalProvider::with_loader(
+            std::path::Path::new("test.gguf"),
+            64,
+            0.7,
+            || Err(astrid_core::Error::Provider("not loaded in this test".into())),
+        );
+        assert_eq!(
+            ladder.first_token_budget(&local),
+            Duration::from_secs(180),
+            "the on-device rung must not be judged by the network budget"
+        );
+        assert_eq!(
+            ladder.first_token_budget(&OfflineProvider),
+            Duration::from_secs(30)
+        );
+    }
+
     fn req() -> ChatRequest {
         ChatRequest {
             system: String::new(),
@@ -636,6 +681,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local_first_token_secs: 180,
             local: astrid_core::config::LocalModelConfig::default(),
         }
     }
@@ -880,6 +926,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 1,
+            local_first_token_secs: 180,
             local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
@@ -914,6 +961,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local_first_token_secs: 180,
             local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
@@ -967,6 +1015,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 30,
+            local_first_token_secs: 180,
             local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(
@@ -1096,6 +1145,7 @@ mod tests {
             local_only: false,
             providers: std::collections::BTreeMap::new(),
             first_token_timeout_secs: 1,
+            local_first_token_secs: 180,
             local: astrid_core::config::LocalModelConfig::default(),
         };
         cfg.providers.insert(

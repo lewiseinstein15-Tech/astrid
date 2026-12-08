@@ -150,6 +150,13 @@ pub trait Provider: Send + Sync {
     }
     fn describe(&self) -> String;
     fn is_local(&self) -> bool;
+    /// True only for a model running inside this process. `is_local` also
+    /// covers a llama.cpp or Ollama on the same machine, which answers as
+    /// fast as any server; an in-process model must load and prefill on the
+    /// CPU first, so it needs its own first-token budget.
+    fn is_on_device(&self) -> bool {
+        false
+    }
     async fn chat(&self, req: &ChatRequest) -> astrid_core::Result<ChatResponse>;
 
     /// Streaming variant. Returns a receiver that carries deltas and exactly

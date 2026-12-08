@@ -96,6 +96,11 @@ pub struct ProvidersConfig {
     /// per rung; this bounds every wait to something a user can see.
     #[serde(default = "default_first_token_timeout_secs", skip_serializing_if = "is_default_first_token_timeout_secs")]
     pub first_token_timeout_secs: u64,
+    /// On-device rungs pay model load and CPU prefill before their first
+    /// token, which a phone cannot do inside the network budget above. They
+    /// get their own, longer bound instead of being slid past as "failed".
+    #[serde(default = "default_local_first_token_secs", skip_serializing_if = "is_default_local_first_token_secs")]
+    pub local_first_token_secs: u64,
     /// 0.2.5: on-device GGUF model (tiny, offline). Absent = disabled.
     pub local: LocalModelConfig,
 }
@@ -160,6 +165,16 @@ fn is_default_first_token_timeout_secs(v: &u64) -> bool {
     *v == 30
 }
 
+/// 180 s: a 1.5B Q4 model on a mid-range phone can spend tens of seconds
+/// loading and prefilling before it emits anything.
+fn default_local_first_token_secs() -> u64 {
+    180
+}
+
+fn is_default_local_first_token_secs(v: &u64) -> bool {
+    *v == 180
+}
+
 impl Default for ProvidersConfig {
     /// A fresh install gets the two built-in keyless rungs first (proven
     /// endpoints — see astrid-providers/src/builtin.rs), the user's own
@@ -173,6 +188,7 @@ impl Default for ProvidersConfig {
             local_only: false,
             providers: BTreeMap::new(),
             first_token_timeout_secs: default_first_token_timeout_secs(),
+            local_first_token_secs: default_local_first_token_secs(),
             local: LocalModelConfig::default(),
         }
     }

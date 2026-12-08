@@ -741,6 +741,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_poll_stream(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_probe_backend(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_provider(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_recent_events(
@@ -792,6 +794,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_uploads(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_uptime_ms(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_warm_local_model(
     ): Int
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_new(
     ): Int
@@ -899,6 +903,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_poll_stream(`ptr`: Long,`since`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_probe_backend(`ptr`: Long,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_provider(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_recent_events(`ptr`: Long,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -950,6 +956,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_uploads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_uptime_ms(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_astrid_ffi_fn_method_bridge_warm_local_model(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun ffi_astrid_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1169,6 +1177,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_poll_stream() and 0xFFFF) != 4553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_probe_backend() and 0xFFFF) != 35615) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_provider() and 0xFFFF) != 30357) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1245,6 +1256,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_uptime_ms() and 0xFFFF) != 44660) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_warm_local_model() and 0xFFFF) != 18300) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_constructor_bridge_new() and 0xFFFF) != 36568) {
@@ -1811,6 +1825,12 @@ public interface BridgeInterface {
      */
     fun `pollStream`(`since`: kotlin.ULong): kotlin.String
     
+    /**
+     * Probe the agent server's address from this device. The settings screen
+     * shows the answer instead of assuming the server is answering.
+     */
+    fun `probeBackend`(`baseUrl`: kotlin.String): BackendProbe
+    
     fun `provider`(): ProviderRecord
     
     fun `recentEvents`(`limit`: kotlin.UInt): List<EventRecord>
@@ -1939,6 +1959,13 @@ public interface BridgeInterface {
     fun `uploads`(): List<UploadRecord>
     
     fun `uptimeMs`(): kotlin.ULong
+    
+    /**
+     * Load the on-device model now rather than inside the first turn.
+     * Blocking (seconds to tens of seconds); the caller runs it off the UI
+     * thread. Returns how long the load took.
+     */
+    fun `warmLocalModel`(): kotlin.ULong
     
     companion object
 }
@@ -2614,6 +2641,24 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * Probe the agent server's address from this device. The settings screen
+     * shows the answer instead of assuming the server is answering.
+     */override fun `probeBackend`(`baseUrl`: kotlin.String): BackendProbe {
+            return FfiConverterTypeBackendProbe.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_probe_backend(
+        it,
+        
+        FfiConverterString.lower(`baseUrl`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(BridgeException::class)override fun `provider`(): ProviderRecord {
             return FfiConverterTypeProviderRecord.lift(
     callWithHandle {
@@ -3076,6 +3121,25 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * Load the on-device model now rather than inside the first turn.
+     * Blocking (seconds to tens of seconds); the caller runs it off the UI
+     * thread. Returns how long the load took.
+     */
+    @Throws(BridgeException::class)override fun `warmLocalModel`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_warm_local_model(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
 
     
 
@@ -3376,6 +3440,55 @@ public object FfiConverterTypeBackendInfo: FfiConverterRustBuffer<BackendInfo> {
             FfiConverterString.write(value.`model`, buf)
             FfiConverterBoolean.write(value.`hasSessionKey`, buf)
             FfiConverterBoolean.write(value.`hasLlmKey`, buf)
+    }
+}
+
+
+
+/**
+ * Whether the configured agent server can actually be reached from this
+ * device. Settings shows this instead of assuming: a phone pointed at
+ * 127.0.0.1 is pointed at itself, and claiming it is "answering" there is
+ * how a dead backend kept serving every turn.
+ */
+data class BackendProbe (
+    var `reachable`: kotlin.Boolean
+    , 
+    var `detail`: kotlin.String
+    , 
+    var `ms`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBackendProbe: FfiConverterRustBuffer<BackendProbe> {
+    override fun read(buf: ByteBuffer): BackendProbe {
+        return BackendProbe(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BackendProbe) = (
+            FfiConverterBoolean.allocationSize(value.`reachable`) +
+            FfiConverterString.allocationSize(value.`detail`) +
+            FfiConverterULong.allocationSize(value.`ms`)
+    )
+
+    override fun write(value: BackendProbe, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`reachable`, buf)
+            FfiConverterString.write(value.`detail`, buf)
+            FfiConverterULong.write(value.`ms`, buf)
     }
 }
 
