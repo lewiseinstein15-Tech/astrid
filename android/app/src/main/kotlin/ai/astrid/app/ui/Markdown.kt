@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,8 +37,8 @@ import androidx.compose.ui.unit.sp
  * Answers arrive as markdown — tiny models write `**bold**`, `#` headings,
  * `- lists` and fenced code — and the app used to paint that raw, asterisks
  * and hashes included. This is a deliberately small renderer: block structure
- * (headings, lists, quotes, rules, fenced code) plus inline bold, italic,
- * inline code and links. No HTML, no tables, no images.
+ * (headings, lists, quotes, rules, fenced code, GFM pipe tables) plus inline
+ * bold, italic, inline code and links. No HTML, no images.
  */
 sealed class MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock()
@@ -45,13 +47,63 @@ sealed class MdBlock {
     data class Code(val lang: String, val text: String) : MdBlock()
     data class Quote(val text: String) : MdBlock()
     data class Para(val text: String) : MdBlock()
+    data class Table(val header: List<String>, val aligns: List<TableAlign>, val rows: List<List<String>>) : MdBlock()
     data object Rule : MdBlock()
 }
+
+/** GFM column alignment, from the colons in the delimiter row. */
+enum class TableAlign { LEFT, CENTER, RIGHT }
 
 private val HEADING = Regex("^(#{1,6})\\s+(.*)$")
 private val BULLET = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val NUMBERED = Regex("^(\\s*)(\\d{1,3})[.)]\\s+(.*)$")
 private val RULE = Regex("^\\s*([-*_])\\1{2,}\\s*$")
+private val DELIM_CELL = Regex("^:?-{1,}:?$")
+
+/**
+ * Split a table row into cells. GFM splits on pipes BEFORE inline parsing, so
+ * `\|` is the only way to keep a literal pipe — including inside `code spans`.
+ */
+fun splitTableRow(line: String): List<String> {
+    val t = line.trim().removePrefix("|").removeSuffix("|")
+    val cells = mutableListOf<String>()
+    val cell = StringBuilder()
+    var i = 0
+    while (i < t.length) {
+        val c = t[i]
+        when {
+            c == '\\' && i + 1 < t.length && t[i + 1] == '|' -> {
+                cell.append('|')
+                i += 2
+            }
+            c == '|' -> {
+                cells += cell.toString().trim()
+                cell.clear()
+                i++
+            }
+            else -> {
+                cell.append(c)
+                i++
+            }
+        }
+    }
+    cells += cell.toString().trim()
+    return cells
+}
+
+/** The delimiter row (`|---|:--:|---:|`) → one alignment per column, or null. */
+fun tableAligns(line: String): List<TableAlign>? {
+    if (!line.contains('|')) return null
+    val cells = splitTableRow(line)
+    if (cells.isEmpty() || cells.any { !DELIM_CELL.matches(it) }) return null
+    return cells.map { c ->
+        when {
+            c.startsWith(":") && c.endsWith(":") -> TableAlign.CENTER
+            c.endsWith(":") -> TableAlign.RIGHT
+            else -> TableAlign.LEFT
+        }
+    }
+}
 
 /** Split markdown into blocks. Line breaks inside a paragraph fold to spaces. */
 fun parseMarkdown(input: String): List<MdBlock> {
@@ -84,6 +136,28 @@ fun parseMarkdown(input: String): List<MdBlock> {
             RULE.matches(trimmed) -> {
                 flush()
                 blocks += MdBlock.Rule
+            }
+            // GFM table: a pipe row directly above a delimiter row. The
+            // delimiter must have the same cell count as the header or GFM
+            // does not treat it as a table at all (it stays a paragraph).
+            line.contains('|') && i + 1 < lines.size &&
+                tableAligns(lines[i + 1])?.size == splitTableRow(line).size -> {
+                flush()
+                val header = splitTableRow(line)
+                val aligns = tableAligns(lines[i + 1])!!
+                var j = i + 2
+                val rows = mutableListOf<List<String>>()
+                while (j < lines.size && lines[j].isNotBlank() && lines[j].contains('|')) {
+                    rows += splitTableRow(lines[j])
+                    j++
+                }
+                blocks += MdBlock.Table(
+                    header,
+                    aligns,
+                    // GFM: short rows are padded, long rows drop the extra cells.
+                    rows.map { r -> List(header.size) { k -> r.getOrElse(k) { "" } } },
+                )
+                i = j - 1
             }
             HEADING.matches(trimmed) -> {
                 flush()
@@ -225,6 +299,7 @@ fun MarkdownText(
                 }
                 is MdBlock.Bullet -> MdListItem("•", block.indent, block.text, color, size, accent)
                 is MdBlock.Numbered -> MdListItem("${block.number}.", block.indent, block.text, color, size, accent)
+                is MdBlock.Table -> MdTable(block, color, size, accent)
                 is MdBlock.Code -> Column(
                     Modifier
                         .fillMaxWidth()
@@ -255,6 +330,81 @@ fun MarkdownText(
     }
 }
 
+/**
+ * A GFM table. On a phone a wide table is unreadable when squeezed, so the
+ * grid keeps a per-column width derived from its longest cell and scrolls
+ * sideways — the same choice GitHub makes for wide tables.
+ */
+@Composable
+private fun MdTable(t: MdBlock.Table, color: Color, size: Int, accent: Color) {
+    val cellSize = (size - 1).coerceAtLeast(11)
+    val widths = remember(t, cellSize) {
+        t.header.indices.map { c ->
+            val chars = (listOf(t.header[c]) + t.rows.map { it.getOrElse(c) { "" } })
+                .maxOf { plainLength(it) }
+                .coerceIn(6, 40)
+            (chars * cellSize * 0.62f + 18f).dp
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, Line, RoundedCornerShape(10.dp))
+    ) {
+        Row(Modifier.background(tinted(accent))) {
+            t.header.forEachIndexed { c, cell ->
+                MdCell(cell, t.aligns[c], widths[c], cellSize, TextPrimary, FontWeight.Bold, accent)
+            }
+        }
+        t.rows.forEachIndexed { r, row ->
+            if (r > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+            Row {
+                row.forEachIndexed { c, cell ->
+                    MdCell(cell, t.aligns[c], widths[c], cellSize, color, FontWeight.Normal, accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MdCell(
+    text: String,
+    align: TableAlign,
+    width: androidx.compose.ui.unit.Dp,
+    size: Int,
+    color: Color,
+    weight: FontWeight,
+    accent: Color,
+) {
+    Box(
+        Modifier.width(width).padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = when (align) {
+            TableAlign.LEFT -> Alignment.CenterStart
+            TableAlign.CENTER -> Alignment.Center
+            TableAlign.RIGHT -> Alignment.CenterEnd
+        }
+    ) {
+        MdText(
+            inlineMarkdown(text, accent),
+            color,
+            size,
+            weight,
+            align = when (align) {
+                TableAlign.LEFT -> TextAlign.Start
+                TableAlign.CENTER -> TextAlign.Center
+                TableAlign.RIGHT -> TextAlign.End
+            },
+        )
+    }
+}
+
+/** Visible length of a cell, ignoring the markers the renderer consumes. */
+private fun plainLength(cell: String): Int =
+    cell.replace(Regex("\\*\\*|__|`|\\[|\\]\\([^)]*\\)"), "").trim().length
+
 @Composable
 private fun MdListItem(
     marker: String,
@@ -282,6 +432,7 @@ private fun MdText(
     family: FontFamily = FontFamily.SansSerif,
     italic: Boolean = false,
     wrap: Boolean = true,
+    align: TextAlign = TextAlign.Start,
 ) {
     BasicText(
         text = text,
@@ -293,6 +444,7 @@ private fun MdText(
             fontWeight = weight,
             fontFamily = family,
             fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            textAlign = align,
         ),
     )
 }

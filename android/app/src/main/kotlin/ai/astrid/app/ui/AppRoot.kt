@@ -161,6 +161,7 @@ fun AstridApp(bridge: Bridge) {
             ModelPickerSheet(
                 bridge = bridge,
                 onManageProviders = { providerOpen = false; open(Screen.Providers) },
+                onOpenBackend = { providerOpen = false; open(Screen.Backend) },
                 onClose = { providerOpen = false }
             )
         }

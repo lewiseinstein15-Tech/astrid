@@ -54,7 +54,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
 import uniffi.astrid_ffi.ChatMessageRecord
-import uniffi.astrid_ffi.EventRecord
 
 /**
  * Screen 01 "Chat" — REAL, and shaped exactly like the 01-chat mockup:
@@ -126,12 +125,17 @@ fun ChatScreen(
     var pendingSend by remember { mutableStateOf<String?>(null) }
     var attachments by remember { mutableStateOf(listOf<AttachedFile>()) }
     var attachOpen by remember { mutableStateOf(false) }
-    var events by remember { mutableStateOf(listOf<EventRecord>()) }
+    // Finished turns, keyed by the assistant message they produced: the plan
+    // trace stays with its answer and scrolls away with it.
+    var traces by remember { mutableStateOf(mapOf<Long, TurnTrace>()) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var composerText by remember { mutableStateOf("") }
     // Phase 4: honest fallback receipt — why a non-first ladder rung served
     // the last turn (null when the first rung served).
     var fallbackReason by remember { mutableStateOf<String?>(null) }
+    // A send that threw (core wedged, store gone) used to vanish: the bubble
+    // closed and nothing took its place. Say it in the chat, where it happened.
+    var sendError by remember { mutableStateOf<String?>(null) }
     // Phase 4: long turns promote to a foreground service. The rationale is
     // asked once EVER — a per-composition flag re-popped the dialog on every
     // app start, blocking the screen mid-turn (the v0.1.5 complaint). The
@@ -158,6 +162,16 @@ fun ChatScreen(
     // Rust store.
     LaunchedEffect(pendingSend) {
         val text = pendingSend ?: return@LaunchedEffect
+        // A new turn starts here: clear the previous turn's plan, narration,
+        // tools and answer BEFORE `sending` starts the poller (a reset after
+        // the first poll would drop events the cursor already passed), and
+        // jump the cursor to the ring's head so nothing older replays into
+        // this bubble.
+        sendError = null
+        stream.reset()
+        stream.goal = text
+        streamSeq = withContext(Dispatchers.IO) { streamHead(bridge) }
+        turnStartedAtMs = System.currentTimeMillis()
         sending = true
         val paths = attachments.map { it.path }
         // The bridge call blocks for the whole turn (Rust block_on + HTTP);
@@ -172,6 +186,7 @@ fun ChatScreen(
         }
         outcome.onFailure { e ->
             runCatching { bridge.appendEvent("chat.error", "${e::class.simpleName}: ${e.message}") }
+            sendError = e.message ?: e::class.simpleName
         }
         attachments = emptyList()
         // The header flips to Ready the moment the turn ENDS — not when the
@@ -179,7 +194,16 @@ fun ChatScreen(
         // so a reply could land on screen while `sending` was still true for
         // a frame (the InstallAndRun evidence race, turn 2).
         sending = false
+        // Drain the tail of the ring before freezing the trace, so the last
+        // narration line and the answer's final delta are in the snapshot.
+        withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { tail ->
+            streamSeq = foldTurnStream(tail, stream, streamSeq)
+        }
+        val finished = stream.snapshot()
         messages = loadMessages(bridge)
+        messages.lastOrNull { it.role == "assistant" }?.let { assistant ->
+            traces = traces + (assistant.id to finished)
+        }
         pendingSend = null
     }
     // 0.1.6.2: poll the live stream while a turn runs — 60 ms cadence on
@@ -188,24 +212,17 @@ fun ChatScreen(
     // turn ends (turn_completed + the final flush).
     LaunchedEffect(sending) {
         if (!sending) return@LaunchedEffect
-        stream.reset()
-        streamSeq = 0L
-        turnStartedAtMs = System.currentTimeMillis()
         while (isActive && sending) {
-            streamSeq = withContext(Dispatchers.IO) { pollTurnStream(bridge, stream, streamSeq) }
+            withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { envelope ->
+                streamSeq = foldTurnStream(envelope, stream, streamSeq)
+            }
             stream.thoughtSeconds = ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
             delay(60)
         }
-        withContext(Dispatchers.IO) { pollTurnStream(bridge, stream, streamSeq) }
-    }
-    // Receipt stream for the Plan card and agent updates (real audit log).
-    LaunchedEffect(bridge) {
-        while (true) {
-            delay(2000)
-            events = runCatching { bridge.recentEvents(60u) }.getOrDefault(events)
+        withContext(Dispatchers.IO) { readTurnStream(bridge, streamSeq) }?.let { envelope ->
+            streamSeq = foldTurnStream(envelope, stream, streamSeq)
         }
     }
-
     // Phase 4: a turn still working after the promote delay moves to the
     // foreground service so Android cannot kill it mid-task. Short turns —
     // and every test turn — finish before the delay fires and stay background.
@@ -290,7 +307,6 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { CoreCard(info, bridge.greeting()) }
-            item { PlanCard(goal = goalOf(messages), events = events, sending = sending) }
             if (messages.isEmpty()) {
                 item {
                     Card {
@@ -302,12 +318,13 @@ fun ChatScreen(
                 }
             }
             items(messages, key = { it.id }) { msg ->
-                MessageRow(msg)
+                MessageRow(msg, trace = traces[msg.id])
             }
             if (sending) {
                 item {
                     val anyStream = stream.answer.isNotEmpty() || stream.reasoning.isNotEmpty() ||
-                        stream.narration.isNotEmpty() || stream.toolCards.isNotEmpty()
+                        stream.narration.isNotEmpty() || stream.toolCards.isNotEmpty() ||
+                        stream.todos.isNotEmpty()
                     if (anyStream) {
                         // 0.1.6.2: ONE growing agent message — THINKING block
                         // (live, collapses), narration, TOOL CARDS, answer.
@@ -346,6 +363,16 @@ fun ChatScreen(
             }
         }
 
+        sendError?.let { error ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("chat/send-error")
+            ) {
+                KitText("Could not send: $error", Danger, 11, FontWeight.Medium)
+            }
+        }
         // Phase 4: honest fallback receipt — why a non-first ladder rung
         // served the last turn. Shown under the transcript, muted, verbatim.
         fallbackReason?.let { reason ->
@@ -516,9 +543,6 @@ fun ChatScreen(
 private fun loadMessages(bridge: Bridge): List<ChatMessageRecord> =
     runCatching { bridge.recentMessages(200u) }.getOrDefault(emptyList())
 
-private fun goalOf(messages: List<ChatMessageRecord>): String =
-    messages.lastOrNull { it.role == "user" }?.text?.take(60) ?: ""
-
 /**
  * The chip label is the model the ladder will actually serve:
  * the configured model, else the provider name, else the built-in
@@ -530,77 +554,6 @@ fun providerChipLabel(bridge: Bridge): String {
         provider != null && provider.baseUrl.isNotEmpty() && provider.model.isNotEmpty() -> provider.model
         provider != null && provider.baseUrl.isNotEmpty() -> provider.name
         else -> "kilo-auto/free"
-    }
-}
-
-/**
- * The Plan card and agent updates — REAL rows from the core's receipt
- * stream: narration lines, tool receipts and their states, sliced to the
- * latest turn. No raw ids are ever rendered.
- */
-@Composable
-fun PlanCard(goal: String, events: List<EventRecord>, sending: Boolean) {
-    // events are newest-first; the latest turn is everything up to (but not
-    // including) the next turn.started row.
-    val turnRows = events.takeWhile { it.kind != "turn.started" }
-        .filter { it.kind != "turn.completed" }
-        .filter { !it.text.startsWith("turn_") }
-        .asReversed() // oldest first
-    if (turnRows.isEmpty()) return
-
-    val steps = turnRows.map { row ->
-        val state = when {
-            row.kind == "tool.completed" || row.kind == "narration.completion" -> PlanStepState.DONE
-            row.kind == "tool.refused" || row.kind == "tool.failed" -> PlanStepState.FAILED
-            row.kind == "narration.ack" -> PlanStepState.PENDING
-            else -> PlanStepState.WORKING
-        }
-        val label = when {
-            row.kind.startsWith("tool.") -> row.text
-            else -> "${row.kind.removePrefix("narration.")}: ${row.text}"
-        }
-        state to label
-    }
-    val done = steps.count { it.first == PlanStepState.DONE }
-
-    Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            KitText("Plan", AccentOrange, 16, FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            if (sending) Chip("Live", AccentGreen)
-            Spacer(Modifier.width(8.dp))
-            KitText("${done} of ${steps.size} done", TextMuted, 12, FontWeight.Medium)
-        }
-        if (goal.isNotEmpty()) {
-            KitText("Goal: $goal", TextMuted, 12, FontWeight.Medium)
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Line)
-        ) {
-            val fraction = if (steps.isEmpty()) 0f else done.toFloat() / steps.size
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(AccentOrange)
-            )
-        }
-        steps.forEachIndexed { index, (state, label) ->
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PlanStepMarker(state)
-                KitText(label.take(120), TextMuted, 14, FontWeight.Medium, modifier = Modifier.weight(1f))
-                if (state == PlanStepState.WORKING && index == steps.lastIndex) Chip("Working", AccentOrange)
-            }
-        }
     }
 }
 
@@ -623,15 +576,23 @@ private fun CoreCard(info: uniffi.astrid_ffi.AppInfo, greeting: String) {
     }
 }
 
-/** One transcript row — user bubbles right-aligned (design), files as chips. */
+/**
+ * One transcript row — user bubbles right-aligned (design), files as chips.
+ * An assistant row carries the plan trace of the turn that produced it, so
+ * the work scrolls with the answer instead of pinning to the top of the chat.
+ */
 @Composable
-fun MessageRow(msg: ChatMessageRecord) {
+fun MessageRow(msg: ChatMessageRecord, trace: TurnTrace? = null) {
     val isUser = msg.role == "user"
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("msg/${msg.role}")
     ) {
+        if (!isUser && trace != null) {
+            TurnTraceCard(trace)
+            Spacer(Modifier.height(6.dp))
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)

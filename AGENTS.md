@@ -10,6 +10,14 @@
   `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ANDROID_HOME=/opt/android-sdk`.
   Robolectric loads the host cdylib through JNA: copy
   `target/release/libastrid_ffi.so` to `android/app/src/test/natives/` first.
+  The suite forks a JVM per test class (`forkEvery = 1`): the bridge is a
+  process-wide singleton holding a real core (SQLite, Tokio threads, a 120 s
+  approval wait), and one class leaving a turn pending poisoned the next.
+  Tests that switch the ladder must hand `offline` back in `@After`; the
+  cold-start matrix deletes `astrid.db` between variants for the same reason.
+  Compose state must be folded on the main thread — poll the ring on
+  `Dispatchers.IO`, then `foldTurnStream` on Main (folding on a worker threw
+  `CalledFromWrongThreadException` from Robolectric's view root).
 - Native lib + bindings: the release profile sets `strip = true`, which also
   strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:
   `CARGO_PROFILE_RELEASE_STRIP=false cargo build -p astrid-ffi --release`,

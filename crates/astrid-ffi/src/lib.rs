@@ -1382,8 +1382,29 @@ impl Bridge {
                 .block_on(core.session.turn(&text))
                 .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
             self.refresh_turn_caches(core);
+            // An empty answer must never become an empty bubble. Say what
+            // happened: the failure the turn reported, or that the backend
+            // answered with nothing (an OpenHands server that returns no
+            // assistant message looks exactly like a model that said "").
+            let answer = report
+                .answer
+                .filter(|a| !a.trim().is_empty())
+                .unwrap_or_else(|| match &report.outcome {
+                    TurnOutcome::Failed(error) => format!("The turn failed: {error}"),
+                    TurnOutcome::Cancelled => "(stopped before an answer)".to_string(),
+                    _ => {
+                        if report.provider == "openhands" {
+                            "The OpenHands server returned no message. Check Settings > Backend: the server address, the session key, and the server's own logs.".to_string()
+                        } else {
+                            format!(
+                                "{} returned an empty reply. Check Settings > Providers and try the model's Test button.",
+                                report.provider
+                            )
+                        }
+                    }
+                });
             Ok((
-                report.answer.unwrap_or_default(),
+                answer,
                 report.provider,
                 report.turn_id,
                 report.fallback_reason,

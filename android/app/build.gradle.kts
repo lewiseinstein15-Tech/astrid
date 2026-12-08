@@ -117,4 +117,9 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/public")
     systemProperty("robolectric.dependency.repo.id", "aliyun")
     maxHeapSize = "2g"
+    // One JVM per test class: the bridge is a process-wide singleton holding
+    // a real core (SQLite, threads, a 120 s approval wait). A class that
+    // leaves a turn pending poisoned whichever class ran next — the failures
+    // moved between runs. Isolation makes the suite deterministic.
+    forkEvery = 1
 }

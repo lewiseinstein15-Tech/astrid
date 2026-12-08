@@ -4,6 +4,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
@@ -250,13 +251,42 @@ class TurnStreamTest {
             compose.onNodeWithTag("chat/send").performClick()
             // DURING the stream: the growing agent message is on screen.
             compose.waitUntil(15_000) { tagExists("chat/live-turn") }
-            compose.onNodeWithTag("chat/thinking-block").assertIsDisplayed()
+            // The thinking block lives in the flow ABOVE the answer, so a long
+            // answer can push it past the fold — it must exist, and the
+            // answer must be the thing on screen.
+            compose.onNodeWithTag("chat/thinking-block").assertExists()
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithText("STREAM-ANSWER-FINAL").fetchSemanticsNodes().isNotEmpty()
             }
             // The THINKING header collapsed to its past tense while the live
             // bubble was on screen: covered deterministically by
             // foldCollapsesThinkingWhenTheAnswerStarts below.
+        } finally {
+            server.stop()
+        }
+    }
+
+    /**
+     * The user's complaint: the plan card sat pinned on top and streamed
+     * everything. Now the plan is a todo list INSIDE the live bubble, and
+     * when the turn ends it collapses into the message it produced — it
+     * scrolls away with the answer.
+     */
+    @Test
+    fun theFinishedPlanRidesWithTheMessageInsteadOfPinningToTheTop() {
+        val server = startFake(reasoningThenAnswer("weighing the words", "TRACE-ANSWER-OK"), paceMs = 80)
+        try {
+            configureRung(AstridBridge.bridge, server.port, null)
+            compose.onNodeWithTag("chat/input").performTextInput("trace it")
+            compose.onNodeWithTag("chat/send").performClick()
+            compose.waitUntil(20_000) { tagExists("chat/live-turn") }
+            compose.waitUntil(40_000) { !tagExists("chat/live-turn") }
+            compose.waitForIdle()
+            compose.onNodeWithTag("chat/plan").assertDoesNotExist()
+            compose.onNodeWithTag("chat/trace").assertExists()
+            compose.onNodeWithTag("chat/trace").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText(ANSWER_STEP).assertIsDisplayed()
         } finally {
             server.stop()
         }
@@ -297,6 +327,12 @@ class TurnStreamTest {
                 stream.contains("tool_started")
             )
             assertTrue("tool_completed must reach the ring", stream.contains("tool_completed"))
+            // The status line ("Waiting for your approval") reads this event;
+            // if it is missing from the ring the wait is invisible.
+            assertTrue(
+                "approval_requested must reach the ring, drained: ${stream.take(2600)}",
+                stream.contains("approval_requested"),
+            )
             assertTrue("the output must be in the stream", stream.contains("marker-77"))
 
             // The UI fold turns the same events into a tool card.
@@ -468,7 +504,6 @@ class TurnStreamTest {
         check(!state.thinkingLive)
         check(state.servingRung == "fake (text)")
         check(state.awaitingApproval)
-        check(state.statusLine == "Waiting for your approval")
         check(statusText(state, 7) == "Waiting for your approval")
     }
 

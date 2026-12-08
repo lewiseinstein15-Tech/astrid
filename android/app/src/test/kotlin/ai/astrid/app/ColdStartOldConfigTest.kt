@@ -39,16 +39,26 @@ class ColdStartOldConfigTest {
         val coreDir = File(context.filesDir, "core").apply { mkdirs() }
         val config = File(coreDir, "config.toml")
         if (content == null) config.delete() else config.writeText(content)
+        // Every variant is a COLD start: a database left open by the previous
+        // variant's core (the singleton is reset, not shut down) made the next
+        // attach wait on its lock until the 30 s timeout.
+        listOf("astrid.db", "astrid.db-wal", "astrid.db-shm")
+            .forEach { File(context.filesDir, it).delete() }
         Diagnostics.dir(context).listFiles()?.forEach { it.delete() }
         AstridBridge.resetForTests()
     }
 
     private fun launchAndAssert() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                assertNotNull(activity)
-                assertTrue("the bridge must be ready after a cold start", AstridBridge.isReady())
+            // The attach runs in a LaunchedEffect on Dispatchers.IO: it is
+            // fast, but not instant, and a loaded machine loses the race.
+            // Idle the main looper until the bridge publishes itself.
+            val deadline = System.currentTimeMillis() + 30_000
+            while (!AstridBridge.isReady() && System.currentTimeMillis() < deadline) {
+                scenario.onActivity { activity -> assertNotNull(activity) }
+                Thread.sleep(20)
             }
+            assertTrue("the bridge must be ready after a cold start", AstridBridge.isReady())
         }
         val crashes = Diagnostics.dir(context).listFiles()
             ?.filter { it.name.startsWith("crash-") } ?: emptyList()

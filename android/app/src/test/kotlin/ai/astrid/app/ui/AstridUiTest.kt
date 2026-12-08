@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -261,13 +262,18 @@ class AstridUiTest {
     fun typingHiAndTappingSendProducesAReplyFromTheCore() {
         compose.onNodeWithTag("chat/input").performTextReplacement("hi")
         compose.waitForIdle()
+        // The transcript is shared across tests: wait for a NEW assistant
+        // bubble, not for any assistant bubble (an older turn satisfied that
+        // and the store was read mid-turn).
+        val assistantsBefore =
+            compose.onAllNodesWithTag("msg/assistant", useUnmergedTree = true).fetchSemanticsNodes().size
         compose.onNodeWithTag("chat/send").performClick()
 
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithTag("chat/thinking", useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty() &&
                 compose.onAllNodesWithTag("msg/assistant", useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
+                    .fetchSemanticsNodes().size > assistantsBefore
         }
         // The user bubble rides the SAME transcript refresh as the reply —
         // which can land one recomposition after the live turn bubble. Give
@@ -280,7 +286,11 @@ class AstridUiTest {
 
         val messages = bridge.recentMessages(5u)
         assertTrue("user + assistant must be persisted", messages.size >= 2)
-        assertEquals("user", messages[messages.size - 2].role)
+        assertEquals(
+            "store roles: ${messages.map { it.role }}",
+            "user",
+            messages[messages.size - 2].role,
+        )
         assertEquals("assistant", messages[messages.size - 1].role)
         assertTrue("reply must mention Astrid", messages.last().text.contains("Astrid"))
     }
@@ -491,7 +501,10 @@ class AstridUiTest {
         compose.onNodeWithText("Choose model").assertIsDisplayed()
         // the composer chip and the picker row both carry the label
         compose.onAllNodesWithText("kilo-auto/free")[0].assertIsDisplayed()
-        compose.onNodeWithText("No provider yet. Open Settings > Providers.").assertIsDisplayed()
+        // The picker is a real switch: the rows are the ladder the core runs
+        // (this class sets a hermetic "offline" ladder).
+        compose.onNodeWithTag("picker/rung/offline").assertIsDisplayed()
+        compose.onNodeWithText("Native agent (this device)").assertIsDisplayed()
 
         compose.onNodeWithTag("provider/manage").performClick()
         compose.waitForIdle()
@@ -512,10 +525,10 @@ class AstridUiTest {
 
     @Test
     fun everyDrawerItemOpensItsScreen() {
-        val items = menuItems + ("Settings" to Screen.Settings)
+        val items = drawerGroups.flatMap { it.items }
         for ((label, screen) in items) {
             openDrawer()
-            compose.onNodeWithTag("drawer/$label").performClick()
+            compose.onNodeWithTag("drawer/$label").performScrollTo().performClick()
             compose.waitForIdle()
             val tag = if (screen == Screen.Chat) "screen/Chat" else "screen/${screen.title}"
             compose.onNodeWithTag(tag).assertIsDisplayed()

@@ -96,4 +96,50 @@ class MarkdownTest {
         val text = inlineMarkdown("2 * 3 = 6 and **unclosed", Color.Red)
         assertEquals("2 * 3 = 6 and **unclosed", text.text)
     }
+
+    @Test
+    fun aGfmTableBecomesATableBlock() {
+        val blocks = parseMarkdown(
+            "| Model | Size |\n| --- | ---: |\n| SmolLM2 | 271 MB |\n| Qwen2.5 | 491 MB |"
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Table(
+                    listOf("Model", "Size"),
+                    listOf(TableAlign.LEFT, TableAlign.RIGHT),
+                    listOf(listOf("SmolLM2", "271 MB"), listOf("Qwen2.5", "491 MB")),
+                )
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun tableAlignmentComesFromTheColons() {
+        val aligns = tableAligns("| :--- | :---: | ---: | --- |")
+        assertEquals(
+            listOf(TableAlign.LEFT, TableAlign.CENTER, TableAlign.RIGHT, TableAlign.LEFT),
+            aligns,
+        )
+    }
+
+    @Test
+    fun anEscapedPipeStaysInsideItsCell() {
+        val cells = splitTableRow("| `a \\| b` | c |")
+        assertEquals(listOf("`a | b`", "c"), cells)
+    }
+
+    @Test
+    fun aDelimiterRowWithTheWrongCellCountIsNotATable() {
+        // GFM: the header and delimiter must agree, or it is a paragraph.
+        val blocks = parseMarkdown("| a | b |\n| --- |")
+        assertEquals(listOf(MdBlock.Para("| a | b | | --- |")), blocks)
+    }
+
+    @Test
+    fun shortRowsArePaddedToTheHeaderWidth() {
+        val blocks = parseMarkdown("| a | b |\n| --- | --- |\n| 1 |")
+        val table = blocks.single() as MdBlock.Table
+        assertEquals(listOf("1", ""), table.rows.single())
+    }
 }
