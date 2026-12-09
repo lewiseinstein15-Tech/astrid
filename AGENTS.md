@@ -55,6 +55,14 @@
 5. Publish the release with the APK asset and the `sha256:` line in the body
    (the updater parses it), then download the asset back and compare digests.
 
+
+The arm64 cross-build needs three things that are easy to lose between
+sessions: `PATH=/workspace/toolchain/shim:$PATH`, a `clang` symlink in that
+shim (its wrapper scripts exec `$bin_dir/clang`), and
+`CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/workspace/toolchain/shim/aarch64-linux-android-clang`.
+Without the linker variable rustc falls back to the host `ld` and fails with
+"Relocations in generic ELF (EM: 183)".
+
 ## Layout
 
 - `crates/astrid-core` — events/taxonomy, hooks, config, capability registry, envelope.
