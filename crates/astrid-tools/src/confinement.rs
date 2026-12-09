@@ -25,7 +25,10 @@ pub fn resolve_within(root: &Path, path: &str) -> Result<PathBuf> {
         ))
     })?;
 
-    let trimmed = path.trim();
+    // Models routinely quote a path the way they would on a shell
+    // (`"notes/todo.md"`), and the quotes are literal here: without this the
+    // file is "not found" and the reason never reaches the model.
+    let trimmed = strip_quotes(path.trim());
     if trimmed.is_empty() {
         return Ok(canonical_root);
     }
@@ -52,6 +55,18 @@ pub fn resolve_within(root: &Path, path: &str) -> Result<PathBuf> {
         )));
     }
     Ok(resolved)
+}
+
+/// Strip one layer of matching surrounding quotes (`"…"`, `'…'`, backticks).
+fn strip_quotes(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 {
+        let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
+        if first == last && matches!(first, b'"' | b'\'' | b'`') {
+            return s[1..s.len() - 1].trim();
+        }
+    }
+    s
 }
 
 /// Resolve `.` and `..` lexically. A `..` that pops past the filesystem root
@@ -201,6 +216,24 @@ mod tests {
         assert!(resolve_within(&root, "door/secret.txt").is_err());
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn quoted_paths_resolve_to_the_file_they_name() {
+        let root = temp_root("quoted");
+        fs::write(root.join("todo.md"), "body").unwrap();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        for spelling in ["\"todo.md\"", "'todo.md'", "`todo.md`", "  \"todo.md\"  "] {
+            let resolved = resolve_within(&root, spelling).unwrap_or_else(|e| {
+                panic!("{spelling} should resolve, got {e}");
+            });
+            assert_eq!(resolved, root.join("todo.md"), "for {spelling}");
+        }
+        // Quoting must not become an escape hatch.
+        assert!(resolve_within(&root, "\"../outside\"").is_err());
+        // A lone quote is a filename character, not a wrapper.
+        assert_eq!(strip_quotes("\""), "\"");
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

@@ -222,7 +222,9 @@ impl ToolRegistry {
         };
 
         let call_id = new_id("call");
-        let risk = tool.risk();
+        // The class the call actually carries: a read-only shell command is
+        // Safe even though the tool can do anything.
+        let risk = RiskGuard::effective_risk(name, &args, tool.risk());
         let redacted = redact_args(&args);
 
         // 2. Started receipt (redacted args only — the raw args never leave).
@@ -700,7 +702,7 @@ mod tests {
             .dispatch(
                 &denying,
                 "shell_run",
-                json!({"command": "ls -la"}),
+                json!({"command": "touch made-by-the-turn"}),
                 &HookRegistry::default(),
                 1_000,
             )
@@ -807,18 +809,18 @@ mod tests {
             .dispatch(
                 &ctx,
                 "shell_run",
-                json!({"command": "echo ask-approved"}),
+                json!({"command": "touch ask-approved"}),
                 &HookRegistry::default(),
                 1_000,
             )
             .await
             .unwrap();
-        assert!(out.content.contains("ask-approved"));
+        assert!(out.content.contains("exit 0"), "got: {}", out.content);
         // The sink saw the redacted-args details for shell_run.
         assert!(sink
             .calls()
             .iter()
-            .any(|(tool, details)| tool == "shell_run" && details.contains("echo ask-approved")));
+            .any(|(tool, details)| tool == "shell_run" && details.contains("touch ask-approved")));
         let events = drain(&mut rx).await;
         // Ordered: started → approval.requested → approval.resolved → completed.
         let kinds: Vec<&str> = events

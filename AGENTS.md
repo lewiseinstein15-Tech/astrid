@@ -18,6 +18,15 @@
   Compose state must be folded on the main thread — poll the ring on
   `Dispatchers.IO`, then `foldTurnStream` on Main (folding on a worker threw
   `CalledFromWrongThreadException` from Robolectric's view root).
+- `shell_run` gates on the command, not the tool: `RiskGuard::effective_risk`
+  drops a strictly read-only line (`ls`, `cat`, `git status`, `find` without
+  `-delete`/`-exec`) to `Safe`. Keep the classifier strict — any operator
+  (`;`, `&&`, `|`, `>`, `$(`, backtick) means it asks.
+- A command whose program is not on PATH is named before spawn
+  (`missing_program`): Android has no python, and exit 127 reads as a broken
+  tool.
+- `resolve_within` strips one layer of matching quotes, because models quote
+  paths the way a shell would.
 - Compose tests must not wait for transient streaming states: a fake
   provider that answers in tens of milliseconds can start and finish a turn
   between two frames, so `waitUntil { tagExists("chat/live-turn") }` races the

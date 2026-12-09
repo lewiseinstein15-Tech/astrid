@@ -57,6 +57,16 @@ impl Tool for ShellRun {
             });
         }
 
+        // A command whose program is not on this device fails with a bare
+        // exit 127 and an empty stdout, which reads as "the tool is broken".
+        // Name the missing program before spawning anything.
+        if let Some(program) = missing_program(&command) {
+            return Err(Error::Other(format!(
+                "`{program}` is not installed on this device, so nothing ran. {}",
+                missing_hint(&program)
+            )));
+        }
+
         let child = Command::new("sh")
             .arg("-c")
             .arg(&command)
@@ -118,10 +128,105 @@ impl Tool for ShellRun {
     }
 }
 
+/// Shell builtins and keywords: they have no file on disk to find.
+const SHELL_BUILTINS: [&str; 22] = [
+    "cd", "export", "set", "unset", "alias", "unalias", "source", ".", "exit", "return",
+    "true", "false", "read", "local", "shift", "trap", "eval", "exec", "umask", "type",
+    "command", "test",
+];
+
+/// The program the line will actually run, skipping leading `VAR=value`.
+fn first_program(command: &str) -> Option<&str> {
+    let mut tokens = command.split_whitespace();
+    let mut token = tokens.next()?;
+    while token.contains('=') && !token.starts_with('-') && !token.starts_with('/') {
+        token = tokens.next()?;
+    }
+    Some(token.trim_matches(|c| c == '"' || c == '\''))
+}
+
+fn program_exists(program: &str) -> bool {
+    if program.contains('/') {
+        return std::path::Path::new(program).is_file();
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        // No PATH to search: claiming the program is missing would be a guess.
+        return true;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        let candidate = dir.join(program);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            match std::fs::metadata(&candidate) {
+                Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
+                Err(_) => false,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            candidate.is_file()
+        }
+    })
+}
+
+fn missing_program(command: &str) -> Option<String> {
+    let program = first_program(command)?;
+    if program.is_empty()
+        || SHELL_BUILTINS.contains(&program)
+        || program.starts_with('$')
+        || program.contains('`')
+        || program.contains('=')
+    {
+        return None;
+    }
+    if program_exists(program) {
+        return None;
+    }
+    Some(program.to_string())
+}
+
+fn missing_hint(program: &str) -> &'static str {
+    match program {
+        "python" | "python3" | "pip" | "pip3" => {
+            "Python is not part of Android. Use the fs_* tools to read and write files, \
+             or a command that exists here."
+        }
+        "node" | "npm" | "npx" => {
+            "Node is not part of Android. Use the fs_* tools, or check `command -v` first."
+        }
+        _ => "Check `command -v` first; the shell here has only the device's own utilities.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::make_ctx;
+
+    #[tokio::test]
+    async fn a_program_that_is_not_installed_is_named_before_anything_runs() {
+        let (ctx, _rx, root) = make_ctx().await;
+        let err = ShellRun
+            .execute(&json!({"command": "astrid-no-such-program-xyz --version"}), &ctx)
+            .await
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("astrid-no-such-program-xyz"), "got: {text}");
+        assert!(text.contains("nothing ran"), "got: {text}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn builtins_and_existing_programs_are_not_called_missing() {
+        assert_eq!(missing_program("cd /tmp && pwd"), None);
+        assert_eq!(missing_program("sh -c true"), None);
+        assert_eq!(missing_program("FOO=1 sh -c true"), None);
+        assert_eq!(
+            missing_program("definitely-not-here-42"),
+            Some("definitely-not-here-42".to_string())
+        );
+    }
 
     #[tokio::test]
     async fn captures_stdout_stderr_and_exit_code() {

@@ -306,7 +306,7 @@ class TurnStreamTest {
         val dir = tempDir()
         // Two calls: 1 = tool call, 2 = final answer after the tool result.
         val server = MultiReplyFake(startFakeBare(), mapOf(
-            1 to nativeToolCallSse("echo marker-77") ,
+            1 to nativeToolCallSse("echo marker-77 > out.txt; cat out.txt"),
         ))
         try {
             val bridge = Bridge.withCoreTimeout(
@@ -349,10 +349,37 @@ class TurnStreamTest {
             repeat(20) { seq = foldStreamEnvelope(bridge.pollStream(seq.toULong()), state, seq) }
             val card = state.toolCards.firstOrNull()
             check(card != null) { "the fold must produce a tool card" }
-            check(card.command == "echo marker-77") { "card command was ${card.command}" }
+            check(card.command == "echo marker-77 > out.txt; cat out.txt") { "card command was ${card.command}" }
             check(card.output.contains("marker-77")) { "card output was ${card.output}" }
             check(card.done) { "the card must be closed" }
             assertTrue(reply.reply.isNotEmpty())
+        } finally {
+            server.stop()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A read-only command carries no side effects, so it must not ask. */
+    @Test
+    fun aReadOnlyCommandRunsWithoutAnApproval() {
+        val dir = tempDir()
+        val server = MultiReplyFake(startFakeBare(), mapOf(
+            1 to nativeToolCallSse("ls"),
+        ))
+        try {
+            val bridge = Bridge.withCoreTimeout(
+                dbPath = dir.resolve("astrid.db").absolutePath,
+                dataDir = dir.resolve("core").absolutePath,
+                firstTokenTimeoutSecs = 5uL,
+            )
+            configureRung(bridge, server.port, null)
+            bridge.sendMessage("look around")
+            val stream = drainAll(bridge)
+            assertTrue("the command must still run", stream.contains("tool_completed"))
+            assertTrue(
+                "a read-only command must not raise an approval, drained: ${stream.take(1800)}",
+                !stream.contains("approval_requested"),
+            )
         } finally {
             server.stop()
             dir.deleteRecursively()
@@ -365,7 +392,7 @@ class TurnStreamTest {
     fun textProtocolFakeRunsTheCommand() {
         val dir = tempDir()
         val server = MultiReplyFake(startFakeBare(), mapOf(
-            1 to textProtocolSse("echo marker-42"),
+            1 to textProtocolSse("echo marker-42 > out.txt; cat out.txt"),
         ))
         try {
             val bridge = Bridge.withCoreTimeout(
@@ -396,7 +423,7 @@ class TurnStreamTest {
             repeat(20) { seq = foldStreamEnvelope(bridge.pollStream(seq.toULong()), state, seq) }
             val card = state.toolCards.firstOrNull()
             check(card != null) { "text-protocol runs must render as tool cards" }
-            check(card.command == "echo marker-42") { "card command was ${card.command}" }
+            check(card.command == "echo marker-42 > out.txt; cat out.txt") { "card command was ${card.command}" }
             check(card.output.contains("marker-42"))
         } finally {
             server.stop()
