@@ -738,6 +738,62 @@ mod tests {
         );
     }
 
+    /// The unit tests cover parsing and validation; this covers the wire.
+    /// Ignored by default because it needs a real token and the network:
+    /// `GITHUB_TOKEN=… cargo test -p astrid-tools -- --ignored live_api`.
+    #[tokio::test]
+    #[ignore = "hits api.github.com; needs GITHUB_TOKEN"]
+    async fn live_api_reads_a_directory_and_a_file() {
+        if std::env::var("GITHUB_TOKEN").unwrap_or_default().trim().is_empty() {
+            panic!("GITHUB_TOKEN must be set for this test");
+        }
+        let (ctx, _rx, _root) = make_ctx().await;
+        let registry = ToolRegistry::with_builtins();
+        let repo = std::env::var("ASTRID_LIVE_REPO")
+            .unwrap_or_else(|_| "lewiseinstein15-Tech/astrid".to_string());
+
+        let listing = registry
+            .dispatch(
+                &ctx,
+                "github_read_file",
+                json!({"repo": repo, "path": ""}),
+                &HookRegistry::default(),
+                30_000,
+            )
+            .await
+            .unwrap();
+        assert!(listing.content.contains("entries"), "got: {}", listing.content);
+
+        let file = registry
+            .dispatch(
+                &ctx,
+                "github_read_file",
+                json!({"repo": repo, "path": "VERSION"}),
+                &HookRegistry::default(),
+                30_000,
+            )
+            .await
+            .unwrap();
+        assert!(file.content.contains("VERSION"), "got: {}", file.content);
+        assert!(
+            file.content.contains("0.3."),
+            "VERSION should carry the release: {}",
+            file.content
+        );
+
+        // A path that does not exist must say so, not return an empty string.
+        let missing = registry
+            .dispatch(
+                &ctx,
+                "github_read_file",
+                json!({"repo": repo, "path": "no/such/file.txt"}),
+                &HookRegistry::default(),
+                30_000,
+            )
+            .await;
+        assert!(missing.is_err(), "a missing file must be an error");
+    }
+
     #[tokio::test]
     async fn approval_ask_then_approve_runs_the_tool() {
         let (ctx, mut rx, _root) = make_ctx().await;

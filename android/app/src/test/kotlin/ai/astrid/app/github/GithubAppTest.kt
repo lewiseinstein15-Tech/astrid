@@ -18,7 +18,7 @@ class GithubAppTest {
 
     private fun serve(deviceBody: String, tokenBodies: List<String>) {
         var tokenCall = 0
-        val fake = FakeHttp { path ->
+        val fake = FakeHttp { path, _ ->
             when {
                 path.startsWith("/login/device/code") -> FakeHttp.Reply(200, deviceBody)
                 path.startsWith("/login/oauth/access_token") -> {
@@ -44,6 +44,20 @@ class GithubAppTest {
         assertEquals("ABCD-1234", code.userCode)
         assertEquals(5, code.interval)
         assertEquals(900, code.expiresIn)
+    }
+
+    @Test
+    fun theDeviceCodeRequestAsksForTheRepoScope() {
+        serve(
+            """{"device_code":"dev-1","user_code":"ABCD-1234","expires_in":900,"interval":5}""",
+            emptyList(),
+        )
+        GithubApp.requestDeviceCode()
+        val body = server!!.requests
+            .first { it.first.startsWith("/login/device/code") }
+            .second
+        // A token with no scope cannot see a private repo or push to one.
+        assertTrue("scope=repo must be requested, got: $body", body.contains("scope=repo"))
     }
 
     @Test

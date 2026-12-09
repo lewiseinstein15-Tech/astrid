@@ -15,7 +15,7 @@ class GithubApiTest {
     }
 
     private fun serve(routes: Map<String, FakeHttp.Reply>): String {
-        val fake = FakeHttp { path -> routes[path] ?: FakeHttp.Reply(404, """{"message":"Not Found"}""") }
+        val fake = FakeHttp { path, _ -> routes[path] ?: FakeHttp.Reply(404, """{"message":"Not Found"}""") }
         server = fake
         return fake.base
     }

@@ -42,7 +42,12 @@ object GithubApp {
     }
 
     fun requestDeviceCode(): DeviceCode {
-        val json = JSONObject(postForm("$base/login/device/code", mapOf("client_id" to CLIENT_ID)))
+        // Without an explicit scope GitHub issues a token with none: public reads
+        // only, no private repos and no pushes. The scope is shown on the
+        // verification page, so the user sees what they are granting.
+        val json = JSONObject(
+            postForm("$base/login/device/code", mapOf("client_id" to CLIENT_ID, "scope" to "repo")),
+        )
         json.optString("error").takeIf { it.isNotEmpty() }?.let {
             throw IllegalStateException("GitHub refused the device code request: $it")
         }

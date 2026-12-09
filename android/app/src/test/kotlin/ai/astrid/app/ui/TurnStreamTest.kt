@@ -278,10 +278,17 @@ class TurnStreamTest {
         try {
             configureRung(AstridBridge.bridge, server.port, null)
             compose.onNodeWithTag("chat/input").performTextInput("trace it")
-            compose.onNodeWithTag("chat/send").performClick()
-            compose.waitUntil(20_000) { tagExists("chat/live-turn") }
-            compose.waitUntil(40_000) { !tagExists("chat/live-turn") }
             compose.waitForIdle()
+            compose.onNodeWithTag("chat/send").performClick()
+            // The fake answers in tens of milliseconds: the live bubble can
+            // begin and end between two frames, so waiting for it to APPEAR
+            // races the renderer and fails roughly half the time. What the
+            // test is about is the end state — wait for the answer, then look.
+            compose.waitUntil(60_000) {
+                compose.onAllNodesWithText("TRACE-ANSWER-OK").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            compose.waitUntil(10_000) { !tagExists("chat/live-turn") }
             compose.onNodeWithTag("chat/plan").assertDoesNotExist()
             compose.onNodeWithTag("chat/trace").assertExists()
             compose.onNodeWithTag("chat/trace").performClick()

@@ -10,7 +10,10 @@ import kotlin.concurrent.thread
  * github.com and a mocked client would test nothing. Same shape as the fake
  * provider in TurnStreamTest.
  */
-class FakeHttp(private val handler: (String) -> Reply) : Closeable {
+class FakeHttp(private val handler: (String, String) -> Reply) : Closeable {
+
+    /** Every request seen, so a test can assert what was actually sent. */
+    val requests = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
 
     data class Reply(val code: Int, val body: String, val headers: Map<String, String> = emptyMap())
 
@@ -37,9 +40,17 @@ class FakeHttp(private val handler: (String) -> Reply) : Closeable {
                 val path = lines.firstOrNull()?.split(" ")?.getOrNull(1) ?: "/"
                 val length = lines.firstOrNull { it.lowercase().startsWith("content-length:") }
                     ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
-                repeat(length) { input.read() }
+                val bodyBytes = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = input.read(bodyBytes, read, length - read)
+                    if (n < 0) break
+                    read += n
+                }
+                val requestBody = String(bodyBytes, 0, read, Charsets.UTF_8)
+                requests.add(path to requestBody)
 
-                val reply = handler(path)
+                val reply = handler(path, requestBody)
                 val body = reply.body.toByteArray()
                 val headers = buildString {
                     append("HTTP/1.1 ${reply.code} X\r\n")

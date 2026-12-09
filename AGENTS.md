@@ -18,6 +18,12 @@
   Compose state must be folded on the main thread — poll the ring on
   `Dispatchers.IO`, then `foldTurnStream` on Main (folding on a worker threw
   `CalledFromWrongThreadException` from Robolectric's view root).
+- Compose tests must not wait for transient streaming states: a fake
+  provider that answers in tens of milliseconds can start and finish a turn
+  between two frames, so `waitUntil { tagExists("chat/live-turn") }` races the
+  renderer. Wait for the answer text, then assert the end state.
+- The device-flow token needs an explicit `scope=repo`; a missing scope means
+  a token that can read public repos only.
 - A builtin tool is not shipped until it is in `ToolRegistry::with_builtins`
   *and* re-exported from `builtin/mod.rs`: the code compiles and the tests
   pass either way, but the linker drops an unregistered tool and the model
