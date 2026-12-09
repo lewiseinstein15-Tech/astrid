@@ -164,6 +164,7 @@ object Diagnostics {
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE RESOURCE USAGE"
         ApplicationExitInfo.REASON_USER_REQUESTED -> "USER REQUESTED"
         ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "PACKAGE UPDATED (the installer replaced this build)"
         ApplicationExitInfo.REASON_OTHER -> "OTHER"
         else -> "REASON_$reason"
     }

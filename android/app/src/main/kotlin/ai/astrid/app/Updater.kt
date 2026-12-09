@@ -119,6 +119,36 @@ object Updater {
         }
     }
 
+    /**
+     * Whether `apk` is signed by the same key as the installed app. Android
+     * refuses an update whose signature differs, and the failure surfaces as
+     * the installer silently killing the app — the "stuck on the old
+     * version" symptom. Asking first turns that into a sentence the user can
+     * act on.
+     */
+    fun sameSigner(context: android.content.Context, apk: File): Boolean {
+        fun signers(info: android.content.pm.PackageInfo?): Set<String> {
+            val sigs = info?.signingInfo?.apkContentsSigners ?: return emptySet()
+            return sigs.map { sig ->
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val pm = context.packageManager
+        val flag = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val installed = runCatching { pm.getPackageInfo(context.packageName, flag) }.getOrNull()
+        val candidate = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, flag) }.getOrNull()
+        return sameSignerSet(signers(installed), signers(candidate))
+    }
+
+    /**
+     * Empty means "could not read the certificate", which is not evidence of
+     * compatibility — unknown must never be reported as a match.
+     */
+    fun sameSignerSet(installed: Set<String>, candidate: Set<String>): Boolean =
+        installed.isNotEmpty() && installed == candidate
+
     fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->

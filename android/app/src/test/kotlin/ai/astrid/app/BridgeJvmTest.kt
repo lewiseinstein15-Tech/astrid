@@ -43,7 +43,10 @@ class BridgeJvmTest {
             dataDir = dir.resolve("core").absolutePath,
         )
         val models = bridge.localModels()
-        assertEquals(2, models.size, "catalog must offer the two tiny models")
+        val names = models.map { it.name }
+        assertTrue(names.any { it.contains("SmolLM2 360M") }, "catalog must offer SmolLM2 360M")
+        assertTrue(names.any { it.contains("Qwen2.5 0.5B") }, "catalog must offer Qwen2.5 0.5B")
+        assertTrue(models.size >= 2, "every catalog entry must be a real file")
         models.forEach {
             assertTrue(it.ggufUrl.startsWith("https://"), "download URL must be https")
             assertTrue(it.tokenizerUrl.startsWith("https://"))

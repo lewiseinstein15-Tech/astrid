@@ -10,7 +10,13 @@ plugins {
 // Version: ONE source of truth — the VERSION file at the repo root.
 // Format major.minor.phase[.fix], e.g. "0.2.1" (Build 1 of minor 2).
 //   versionName = the file content, verbatim
-//   versionCode = minor * 1000 + phase * 10 + fix   (0.2.1 -> 2010)
+//   versionCode = major * 10_000_000 + minor * 10_000 + phase * 100 + fix
+//   (0.2.9 -> 20_900, 0.3.0 -> 30_000, 0.3.1 -> 30_100)
+//
+//   0.2.9 shipped with versionCode 3000 under the old scheme and 0.3.0 came
+//   out as 3000 too — equal codes, so the installer refused the update and
+//   the app looked stuck on 0.2.9. Every field now has its own decimal band,
+//   so a bump in any position always increases the code.
 //   (was phase * 100 + fix through 0.1.6.2 = 602; the new scheme gives each
 //    minor its own thousand-band, so 0.2.x never collides with 0.1.x)
 // The Rust core bakes the same file in at compile time (build.rs -> ASTRID_VERSION),
@@ -21,7 +27,11 @@ val astridVersionParts = astridVersion.split('.')
 check(astridVersionParts.size >= 3) { "VERSION must be major.minor.phase[.fix], got '$astridVersion'" }
 val astridMinor = astridVersionParts[1].toInt()
 val astridPhase = astridVersionParts[2].toInt()
+val astridMajor = astridVersionParts[0].toInt()
 val astridFix = astridVersionParts.getOrNull(3)?.toInt() ?: 0
+check(astridPhase < 100 && astridFix < 100) {
+    "phase and fix must stay under 100 for the versionCode bands to hold, got '$astridVersion'"
+}
 
 val debugKeystore = rootProject.file("app/debug.keystore")
 
@@ -33,7 +43,7 @@ android {
         applicationId = "ai.astrid.app"
         minSdk = 35
         targetSdk = 36
-        versionCode = astridMinor * 1000 + astridPhase * 10 + astridFix
+        versionCode = astridMajor * 10_000_000 + astridMinor * 10_000 + astridPhase * 100 + astridFix
         versionName = astridVersion
         ndk {
             abiFilters += listOf("arm64-v8a")

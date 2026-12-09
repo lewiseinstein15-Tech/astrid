@@ -29,6 +29,14 @@ class UpdaterTest {
         "draft":$draft,"prerelease":$prerelease}"""
 
     @Test
+    fun anUnreadableCertificateIsNeverReportedAsCompatible() {
+        assertTrue(Updater.sameSignerSet(setOf("aa"), setOf("aa")))
+        assertFalse(Updater.sameSignerSet(setOf("aa"), setOf("bb")))
+        assertFalse("unknown must not look like a match", Updater.sameSignerSet(emptySet(), emptySet()))
+        assertFalse(Updater.sameSignerSet(setOf("aa"), emptySet()))
+    }
+
+    @Test
     fun aNewerTagIsOffered() {
         val info = Updater.parseLatestRelease(release())!!
         assertEquals("v0.3.0", info.tag)

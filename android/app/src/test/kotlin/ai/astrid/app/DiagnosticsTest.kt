@@ -34,7 +34,8 @@ class DiagnosticsTest {
         val text = file.readText()
         assertTrue(file.name.startsWith("crash-"))
         assertTrue(text.contains("CRASH "))
-        assertTrue(text.contains("0.2."))
+        val majorMinor = ai.astrid.app.BuildConfig.VERSION_NAME.split('.').take(2).joinToString(".")
+        assertTrue("dump must name the running version $majorMinor", text.contains(majorMinor))
         assertTrue(text.contains("the composer froze"))
         assertTrue(text.contains("ChatScreen.kt:88"))
     }

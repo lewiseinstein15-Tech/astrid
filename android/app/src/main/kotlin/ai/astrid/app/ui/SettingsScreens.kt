@@ -543,10 +543,16 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
 
     ScreenScaffold("About", AccentSlate, onMenu) {
         Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            KitText("${info.name} ${info.version}", TextPrimary, 16, FontWeight.Bold)
+            KitText("${info.name} ${ai.astrid.app.BuildConfig.VERSION_NAME}", TextPrimary, 16, FontWeight.Bold)
             KitText(info.tagline, TextMuted, 13, FontWeight.Medium)
-            KitText("versionCode ${ai.astrid.app.BuildConfig.VERSION_CODE} (minor × 1000 + phase × 10 + fix)", TextMuted, 12, FontWeight.Medium)
-            KitText("Core version: ${info.version} (same source as this screen)", TextMuted, 12, FontWeight.Medium)
+            KitText("versionCode ${ai.astrid.app.BuildConfig.VERSION_CODE} (major × 10M + minor × 10k + phase × 100 + fix)", TextMuted, 12, FontWeight.Medium)
+            KitText(
+                if (info.version == ai.astrid.app.BuildConfig.VERSION_NAME)
+                    "Core version: ${info.version} (same source as this screen)"
+                else "Core version: ${info.version} — STALE CORE, rebuild the arm64 lib",
+                if (info.version == ai.astrid.app.BuildConfig.VERSION_NAME) TextMuted else Danger,
+                12, FontWeight.Medium
+            )
             KitText("Permission profile: $profile", TextMuted, 12, FontWeight.Medium)
             KitText("Audit log: $events events", TextMuted, 12, FontWeight.Medium)
         }
@@ -620,6 +626,26 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
                     )
                 }
                 is UpdateState.Ready -> {
+                    val compatible = remember(state.apk) {
+                        runCatching { Updater.sameSigner(context, state.apk) }.getOrDefault(true)
+                    }
+                    if (!compatible) {
+                        KitText("Downloaded ${state.apk.name}, but it is signed with a different key than this copy.", Danger, 12, FontWeight.Bold)
+                        KitText(
+                            "Android will refuse it. Uninstall Astrid once (that clears local data), then install this file — or open the release page and install from there.",
+                            TextMuted, 12, FontWeight.Medium
+                        )
+                        OutlineButton("Open release page", AccentOrange, tag = "about/release-page") {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse("https://github.com/lewiseinstein15-Tech/astrid/releases/latest")
+                                    )
+                                )
+                            }
+                        }
+                    } else {
                     KitText("Downloaded ${state.apk.name}. Android will ask before installing.", TextPrimary, 12, FontWeight.Bold)
                     OutlineButton("Install", AccentGreen, tag = "about/install-update") {
                         val fallback = Updater.installIntent(context, state.apk)
@@ -629,6 +655,7 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
                                 "Allow \"install unknown apps\" for Astrid, then tap Install again."
                             )
                         }
+                    }
                     }
                 }
                 is UpdateState.Failed -> {
