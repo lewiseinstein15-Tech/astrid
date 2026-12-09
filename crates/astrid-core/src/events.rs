@@ -14,6 +14,10 @@ pub enum Risk {
     High,
     /// Network egress to third parties.
     External,
+    /// Changes something the user owns somewhere Astrid does not administer:
+    /// a remote repository, a published artifact. Egress alone does not earn
+    /// this class; mutating does.
+    Write,
 }
 
 impl Risk {
@@ -23,6 +27,7 @@ impl Risk {
             Risk::Medium => "medium",
             Risk::High => "high",
             Risk::External => "external",
+            Risk::Write => "write",
         }
     }
 }

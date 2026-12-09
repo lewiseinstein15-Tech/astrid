@@ -52,8 +52,12 @@ impl PermissionGate {
                 )),
             },
             Profile::Auto => match risk {
-                Risk::Safe | Risk::Medium => GateDecision::Allow,
-                Risk::High | Risk::External => GateDecision::Ask(None),
+                // Reading the web or a repo is egress, not damage. Asking
+                // every time taught the user to tap through prompts, which is
+                // worse than not asking: the prompt that matters stops being
+                // read. Mutations and execution still stop here.
+                Risk::Safe | Risk::Medium | Risk::External => GateDecision::Allow,
+                Risk::High | Risk::Write => GateDecision::Ask(None),
             },
             Profile::Full => {
                 tracing::debug!(risk = risk.as_str(), "full profile: all risks allowed");
@@ -386,6 +390,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn reading_the_web_or_a_repo_does_not_ask_but_writing_does() {
+        let auto = PermissionGate::new(Profile::Auto);
+        assert_eq!(
+            auto.decision(Risk::External),
+            GateDecision::Allow,
+            "a read that leaves the machine is egress, not damage"
+        );
+        assert!(matches!(auto.decision(Risk::Write), GateDecision::Ask(_)));
+        assert!(matches!(auto.decision(Risk::High), GateDecision::Ask(_)));
+    }
+
+    #[test]
     fn permission_gate_matrix() {
         let readonly = PermissionGate::new(Profile::ReadOnly);
         assert_eq!(readonly.decision(Risk::Safe), GateDecision::Allow);
@@ -402,15 +418,24 @@ mod tests {
             readonly.decision(Risk::External),
             GateDecision::Deny(_)
         ));
+        assert!(matches!(
+            readonly.decision(Risk::Write),
+            GateDecision::Deny(_)
+        ));
 
         let auto = PermissionGate::new(Profile::Auto);
         assert_eq!(auto.decision(Risk::Safe), GateDecision::Allow);
         assert_eq!(auto.decision(Risk::Medium), GateDecision::Allow);
         assert_eq!(auto.decision(Risk::High), GateDecision::Ask(None));
-        assert_eq!(auto.decision(Risk::External), GateDecision::Ask(None));
+        assert_eq!(
+            auto.decision(Risk::External),
+            GateDecision::Allow,
+            "egress without mutation is not damage; asking every time is how prompts get ignored"
+        );
+        assert_eq!(auto.decision(Risk::Write), GateDecision::Ask(None));
 
         let full = PermissionGate::new(Profile::Full);
-        for risk in [Risk::Safe, Risk::Medium, Risk::High, Risk::External] {
+        for risk in [Risk::Safe, Risk::Medium, Risk::High, Risk::External, Risk::Write] {
             assert_eq!(full.decision(risk), GateDecision::Allow);
         }
     }

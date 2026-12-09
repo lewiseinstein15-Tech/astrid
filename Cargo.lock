@@ -293,6 +293,7 @@ dependencies = [
  "astrid-memory",
  "astrid-workforce",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "regex",
  "reqwest",

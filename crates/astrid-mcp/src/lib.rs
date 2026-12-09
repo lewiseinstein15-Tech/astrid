@@ -350,6 +350,7 @@ pub fn parse_risk(s: &str) -> Result<Risk> {
         "medium" => Ok(Risk::Medium),
         "high" => Ok(Risk::High),
         "external" => Ok(Risk::External),
+        "write" => Ok(Risk::Write),
         other => Err(Error::Config(format!(
             "unknown risk class `{other}` (expected safe|medium|high|external)"
         ))),

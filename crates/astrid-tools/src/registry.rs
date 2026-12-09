@@ -1,4 +1,4 @@
-//! The tool registry: the 19 builtins plus THE pipeline every call goes
+//! The tool registry: the 23 builtins plus THE pipeline every call goes
 //! through (ARCHITECTURE.md §3) — unknown check, started receipt, RiskGuard,
 //! PreToolUse hooks, permission gate, approval, execute, terminal receipt.
 //! Receipts always pair: exactly one terminal event per started receipt.
@@ -141,7 +141,7 @@ impl ToolRegistry {
         }
     }
 
-    /// Register the 19 builtins in menu order.
+    /// Register the 23 builtins in menu order.
     pub fn with_builtins() -> Self {
         use crate::builtin::*;
         let mut registry = Self::new();
@@ -163,6 +163,10 @@ impl ToolRegistry {
             Arc::new(GithubRepo),
             Arc::new(GithubIssues),
             Arc::new(GithubComment),
+            Arc::new(GithubReadFile),
+            Arc::new(GithubWriteFile),
+            Arc::new(GithubCreateBranch),
+            Arc::new(GithubOpenPr),
             Arc::new(AgentDelegate),
             Arc::new(CapabilityReport::new(registry.tool_names.clone())),
         ] {
@@ -549,6 +553,26 @@ async fn fire_permission_denied(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_github_tools_are_actually_registered() {
+        // A tool that is written but not registered is invisible to the model
+        // and silently absent from the shipped binary. 0.3.4 nearly shipped
+        // that way.
+        let registry = ToolRegistry::with_builtins();
+        let names = registry.names();
+        for tool in [
+            "github_repo",
+            "github_issues",
+            "github_comment",
+            "github_read_file",
+            "github_write_file",
+            "github_create_branch",
+            "github_open_pr",
+        ] {
+            assert!(names.iter().any(|n| n == tool), "{tool} is missing from the registry");
+        }
+    }
     use super::*;
     use crate::test_support::{make_ctx, temp_root, RecordingApprovalSink, StubDelegateSink};
     use serde_json::json;
@@ -942,7 +966,7 @@ mod tests {
     async fn registry_exposes_names_definitions_and_redaction() {
         let registry = ToolRegistry::with_builtins();
         let names = registry.names();
-        assert_eq!(names.len(), 19, "19 builtins registered: {names:?}");
+        assert_eq!(names.len(), 23, "23 builtins registered: {names:?}");
         for expected in [
             "fs_read",
             "fs_write",
@@ -966,7 +990,7 @@ mod tests {
         assert!(registry.get("definitely-not-a-tool").is_none());
 
         let defs = registry.definitions();
-        assert_eq!(defs.len(), 19);
+        assert_eq!(defs.len(), 23);
         for def in &defs {
             assert!(def.description.len() > 10, "{def:?}");
             assert_eq!(def.parameters_json_schema["type"], "object");
@@ -1033,7 +1057,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            report.content.contains("Tools (19)"),
+            report.content.contains("Tools (23)"),
             "got: {}",
             report.content
         );

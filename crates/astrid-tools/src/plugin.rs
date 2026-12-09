@@ -76,6 +76,7 @@ impl PluginTool {
             Some("medium") => Risk::Medium,
             Some("high") => Risk::High,
             Some("external") => Risk::External,
+            Some("write") => Risk::Write,
             Some(other) => {
                 return Err(Error::Config(format!(
                     "plugin `{}`: unknown risk `{other}` (safe|medium|high|external)",

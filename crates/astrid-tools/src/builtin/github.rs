@@ -18,7 +18,7 @@ use super::{opt_str, req_str};
 const API: &str = "https://api.github.com";
 const TIMEOUT_SECS: u64 = 15;
 const MAX_BODY_BYTES: usize = 1_000_000;
-const TEXT_MAX_CHARS: usize = 6_000;
+pub(crate) const TEXT_MAX_CHARS: usize = 6_000;
 
 /// The token the Android connector obtained. Memory only: the durable copy is
 /// sealed by the Android Keystore and re-injected after a restart. Writing it
@@ -38,7 +38,7 @@ pub fn runtime_token() -> Option<String> {
         .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -51,7 +51,7 @@ fn client() -> &'static reqwest::Client {
 
 /// `owner/name` only: no scheme, no traversal, no query. The value is
 /// interpolated into the API path, so this is the whole injection defence.
-fn validate_repo(repo: &str) -> Result<()> {
+pub(crate) fn validate_repo(repo: &str) -> Result<()> {
     let ok = match repo.split_once('/') {
         Some((owner, name)) => {
             owner.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -89,7 +89,7 @@ fn require_token(found: Option<String>) -> Result<String> {
 
 /// Environment first (the CLI), then the connector's in-memory token, then the
 /// legacy file a CLI user may still have.
-fn token(ctx: &ToolCtx) -> Result<String> {
+pub(crate) fn token(ctx: &ToolCtx) -> Result<String> {
     if let Ok(from_env) = std::env::var("GITHUB_TOKEN") {
         if !from_env.trim().is_empty() {
             return Ok(from_env);
@@ -480,4 +480,5 @@ mod tests {
         set_runtime_token(None);
         assert_eq!(runtime_token(), None);
     }
+
 }

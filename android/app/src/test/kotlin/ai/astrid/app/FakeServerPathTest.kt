@@ -154,6 +154,9 @@ class FakeServerPathTest {
     fun aSendRunsTheRealHttpPathAndTheBubbleShowsTheAnswer() {
         val server = startFakeServer()
         try {
+            // The bridge attaches in a LaunchedEffect; a cold JVM under load
+            // can still be attaching when the test body starts.
+            compose.waitUntil(20_000) { AstridBridge.isReady() }
             configureFakeRung(AstridBridge.bridge, server)
 
             // The real app path: type into the composer and tap send.

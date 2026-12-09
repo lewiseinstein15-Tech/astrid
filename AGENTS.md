@@ -18,6 +18,12 @@
   Compose state must be folded on the main thread — poll the ring on
   `Dispatchers.IO`, then `foldTurnStream` on Main (folding on a worker threw
   `CalledFromWrongThreadException` from Robolectric's view root).
+- A builtin tool is not shipped until it is in `ToolRegistry::with_builtins`
+  *and* re-exported from `builtin/mod.rs`: the code compiles and the tests
+  pass either way, but the linker drops an unregistered tool and the model
+  never sees it. `registry::tests::the_github_tools_are_actually_registered`
+  guards the GitHub set; check the shipped `.so` for the tool name strings
+  before publishing.
 - Native lib + bindings: the release profile sets `strip = true`, which also
   strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:
   `CARGO_PROFILE_RELEASE_STRIP=false cargo build -p astrid-ffi --release`,

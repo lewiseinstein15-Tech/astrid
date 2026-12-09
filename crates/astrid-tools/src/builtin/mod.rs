@@ -4,6 +4,7 @@
 
 mod fs;
 pub mod github;
+pub mod github_files;
 mod memory;
 mod meta;
 mod shell;
@@ -12,6 +13,7 @@ mod web;
 
 pub use fs::{FsEdit, FsGrep, FsLs, FsRead, FsWrite};
 pub use github::{GithubComment, GithubIssues, GithubRepo};
+pub use github_files::{GithubCreateBranch, GithubOpenPr, GithubReadFile, GithubWriteFile};
 pub use memory::{MemDreamTool, MemForgetImage, MemRecallTool, MemRememberTool};
 pub use meta::{AgentDelegate, CapabilityReport};
 pub use shell::ShellRun;

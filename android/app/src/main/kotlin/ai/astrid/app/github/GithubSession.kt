@@ -11,8 +11,12 @@ import ai.astrid.app.AstridBridge
  */
 object GithubSession {
     fun inject(context: Context) {
-        if (!AstridBridge.isReady()) return
-        val token = runCatching { GithubStore(context).token() }.getOrNull()
-        AstridBridge.bridge.setGithubToken(token)
+        // A Keystore hiccup must never block startup: the worst case is a
+        // turn that says GitHub is not connected.
+        runCatching {
+            if (!AstridBridge.isReady()) return
+            val token = GithubStore(context).token()
+            AstridBridge.bridge.setGithubToken(token)
+        }
     }
 }
