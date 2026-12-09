@@ -37,6 +37,24 @@
   `assembleDebug`, or the Chat card and the APK disagree.
 - `cargo fmt` and `cargo clippy` components are not installed; do not assume them.
 
+
+### Cutting a release (do not skip step 2)
+
+1. `echo <version> > VERSION`
+2. **Rebuild both cores** — `cargo build --release -p astrid-ffi` (host, for the
+   JVM tests) and the arm64 cross-build above; copy into
+   `android/app/src/main/jniLibs/arm64-v8a/` and
+   `android/app/src/test/natives/`. `assembleRelease` does **not** do this.
+   0.3.0 shipped an 8 Dec core and reported itself as 0.2.9 because of it.
+3. `./gradlew testDebugUnitTest assembleRelease` — the version tests
+   (`BridgeJvmTest.coreAnswersThroughGeneratedBindings`,
+   `AstridUiTest.versionIsIdenticalInApkCoreAndChatCard`) exist to catch a
+   stale core. Treat their failure as a blocker, not a flake.
+4. `aapt2 dump badging` the APK and confirm `versionCode` rose. Codes are
+   `major*10M + minor*10k + phase*100 + fix`.
+5. Publish the release with the APK asset and the `sha256:` line in the body
+   (the updater parses it), then download the asset back and compare digests.
+
 ## Layout
 
 - `crates/astrid-core` — events/taxonomy, hooks, config, capability registry, envelope.
