@@ -117,6 +117,7 @@ dependencies {
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.junit4)
+    testImplementation("org.json:json:20240303")
     testImplementation(libs.androidx.work.testing)
     testRuntimeOnly(libs.junit.vintage)
 }

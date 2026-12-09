@@ -16,6 +16,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import ai.astrid.app.TaskWorker
+import ai.astrid.app.github.GithubStore
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,7 @@ import uniffi.astrid_ffi.Bridge
 fun ConnectorsScreen(bridge: Bridge, onMenu: () -> Unit) {
     val context = LocalContext.current
     var connectors by remember { mutableStateOf(runCatching { bridge.connectors() }.getOrDefault(emptyList())) }
+    val githubStore = remember { GithubStore(context) }
 
     fun openConnector(id: String, intent: Intent) {
         runCatching {
@@ -43,8 +45,12 @@ fun ConnectorsScreen(bridge: Bridge, onMenu: () -> Unit) {
     }
 
     ScreenScaffold("Connectors", AccentPink, onMenu) {
-        SectionLabel("OPENED VIA ANDROID INTENTS · STATE PERSISTED BY THE CORE", AccentPink)
+        SectionLabel("GITHUB IS A REAL CONNECTION · THE REST OPEN IN ANOTHER APP", AccentPink)
         connectors.forEach { connector ->
+            if (connector.id == "github") {
+                GithubCard(githubStore)
+                return@forEach
+            }
             val state = connector.state
             val lastOpened = if (connector.lastOpened > 0uL) {
                 SimpleDateFormat("MMM d, HH:mm", Locale.US)
@@ -72,10 +78,6 @@ fun ConnectorsScreen(bridge: Bridge, onMenu: () -> Unit) {
                     "email" -> openConnector(
                         connector.id,
                         Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
-                    )
-                    "github" -> openConnector(
-                        connector.id,
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com"))
                     )
                 }
             }
