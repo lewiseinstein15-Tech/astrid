@@ -91,6 +91,16 @@ class BridgeJvmTest {
     }
 
     @Test
+    fun theConnectorsTokenReachesTheToolLayerAndCanBeRevoked() {
+        val bridge = Bridge()
+        assertTrue(!bridge.githubTokenPresent(), "nothing is connected yet")
+        bridge.setGithubToken("gho_from_the_connector")
+        assertTrue(bridge.githubTokenPresent(), "the tools must see the connector's token")
+        bridge.setGithubToken(null)
+        assertTrue(!bridge.githubTokenPresent(), "disconnecting must take it away again")
+    }
+
+    @Test
     fun uptimeIncreasesAcrossCalls() {
         val bridge = Bridge()
         val before = bridge.uptimeMs()

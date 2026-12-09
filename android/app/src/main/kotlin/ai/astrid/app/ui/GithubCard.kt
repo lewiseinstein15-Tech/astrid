@@ -26,6 +26,7 @@ import ai.astrid.app.github.GithubApi
 import ai.astrid.app.github.GithubApp
 import ai.astrid.app.github.GithubError
 import ai.astrid.app.github.GithubStore
+import uniffi.astrid_ffi.Bridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -47,7 +48,7 @@ private sealed interface GithubUi {
  * installation itself. Nothing here is a placeholder.
  */
 @Composable
-fun GithubCard(store: GithubStore) {
+fun GithubCard(store: GithubStore, bridge: Bridge) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ui by remember { mutableStateOf<GithubUi>(GithubUi.Loading) }
@@ -63,6 +64,7 @@ fun GithubCard(store: GithubStore) {
             api.me()
         } catch (e: GithubError.Unauthorized) {
             store.clear()
+            bridge.setGithubToken(null)
             ui = GithubUi.Disconnected
             return
         }
@@ -109,6 +111,7 @@ fun GithubCard(store: GithubStore) {
                     when (val poll = withContext(Dispatchers.IO) { GithubApp.pollOnce(device.deviceCode) }) {
                         is GithubApp.Poll.Token -> {
                             store.saveToken(poll.accessToken)
+                            bridge.setGithubToken(poll.accessToken)
                             withContext(Dispatchers.IO) { load(poll.accessToken) }
                             busy = false
                             return@launch
@@ -189,6 +192,7 @@ fun GithubCard(store: GithubStore) {
                     OutlineButton("Manage on GitHub", AccentPink, tag = "github/manage") { open(GithubApp.MANAGE_URL) }
                     OutlineButton("Disconnect", AccentSlate, tag = "github/disconnect") {
                         store.clear()
+                        bridge.setGithubToken(null)
                         ui = GithubUi.Disconnected
                     }
                 }

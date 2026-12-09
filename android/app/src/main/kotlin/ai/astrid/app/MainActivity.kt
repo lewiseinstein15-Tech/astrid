@@ -88,6 +88,9 @@ class MainActivity : ComponentActivity() {
                 try {
                     withContext(Dispatchers.IO) { AstridBridge.init(filesDir) }
                     bridge = AstridBridge.bridge
+                    // The connector's token lives sealed in the Keystore; the
+                    // tools hold it in memory, so hand it over on every start.
+                    withContext(Dispatchers.IO) { ai.astrid.app.github.GithubSession.inject(this@MainActivity) }
                 } catch (t: Throwable) {
                     runCatching {
                         Diagnostics.writeCrashFile(

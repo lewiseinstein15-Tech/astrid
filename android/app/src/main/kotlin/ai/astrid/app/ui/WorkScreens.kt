@@ -48,7 +48,7 @@ fun ConnectorsScreen(bridge: Bridge, onMenu: () -> Unit) {
         SectionLabel("GITHUB IS A REAL CONNECTION · THE REST OPEN IN ANOTHER APP", AccentPink)
         connectors.forEach { connector ->
             if (connector.id == "github") {
-                GithubCard(githubStore)
+                GithubCard(githubStore, bridge)
                 return@forEach
             }
             val state = connector.state

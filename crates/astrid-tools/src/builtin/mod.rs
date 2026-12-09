@@ -3,7 +3,7 @@
 //! (confinement, memory verbs, skill index) rather than raw files.
 
 mod fs;
-mod github;
+pub mod github;
 mod memory;
 mod meta;
 mod shell;

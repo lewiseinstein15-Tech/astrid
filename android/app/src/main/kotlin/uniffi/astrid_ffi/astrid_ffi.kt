@@ -709,6 +709,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_forget_memory(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_github_token_present(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_greeting(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_ingest_upload(
@@ -774,6 +776,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_send_message_with_files(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_connector(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_set_github_token(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_ladder(
     ): Int
@@ -871,6 +875,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_astrid_ffi_fn_method_bridge_forget_memory(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_astrid_ffi_fn_method_bridge_github_token_present(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_greeting(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_ingest_upload(`ptr`: Long,`name`: RustBuffer.ByValue,`srcPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -936,6 +942,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_send_message_with_files(`ptr`: Long,`text`: RustBuffer.ByValue,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_set_connector(`ptr`: Long,`id`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_astrid_ffi_fn_method_bridge_set_github_token(`ptr`: Long,`token`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_set_ladder(`ptr`: Long,`order`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1129,6 +1137,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_forget_memory() and 0xFFFF) != 10599) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_github_token_present() and 0xFFFF) != 50771) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_greeting() and 0xFFFF) != 24171) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1226,6 +1237,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_connector() and 0xFFFF) != 59041) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_github_token() and 0xFFFF) != 12822) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_ladder() and 0xFFFF) != 2612) {
@@ -1746,6 +1760,11 @@ public interface BridgeInterface {
     
     fun `forgetMemory`(`id`: kotlin.String): kotlin.Boolean
     
+    /**
+     * Whether the tool layer currently holds a GitHub token.
+     */
+    fun `githubTokenPresent`(): kotlin.Boolean
+    
     fun `greeting`(): kotlin.String
     
     fun `ingestUpload`(`name`: kotlin.String, `srcPath`: kotlin.String): UploadRecord
@@ -1909,6 +1928,13 @@ public interface BridgeInterface {
     fun `sendMessageWithFiles`(`text`: kotlin.String, `paths`: List<kotlin.String>): TurnReply
     
     fun `setConnector`(`id`: kotlin.String, `state`: kotlin.String)
+    
+    /**
+     * Hand the connector's GitHub token to the tool layer, or clear it.
+     * Memory only: the app owns the durable copy, sealed by the Keystore,
+     * and re-injects it after a restart.
+     */
+    fun `setGithubToken`(`token`: kotlin.String?)
     
     /**
      * Persist the user's rung order (Settings > Providers). The offline rung
@@ -2358,6 +2384,22 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         it,
         
         FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the tool layer currently holds a GitHub token.
+     */override fun `githubTokenPresent`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_github_token_present(
+        it,
+        _status)
 }
     }
     )
@@ -2936,6 +2978,24 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
         
         FfiConverterString.lower(`id`),
         FfiConverterString.lower(`state`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Hand the connector's GitHub token to the tool layer, or clear it.
+     * Memory only: the app owns the durable copy, sealed by the Keystore,
+     * and re-injects it after a restart.
+     */override fun `setGithubToken`(`token`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_set_github_token(
+        it,
+        
+        FfiConverterOptionalString.lower(`token`),_status)
 }
     }
     

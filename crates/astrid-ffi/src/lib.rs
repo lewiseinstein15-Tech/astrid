@@ -2000,6 +2000,18 @@ impl Bridge {
         Ok(provider_record(&cfg))
     }
 
+    /// Hand the connector's GitHub token to the tool layer, or clear it.
+    /// Memory only: the app owns the durable copy, sealed by the Keystore,
+    /// and re-injects it after a restart.
+    pub fn set_github_token(&self, token: Option<String>) {
+        astrid_tools::set_runtime_token(token);
+    }
+
+    /// Whether the tool layer currently holds a GitHub token.
+    pub fn github_token_present(&self) -> bool {
+        astrid_tools::runtime_token().is_some()
+    }
+
     /// Persist the provider rung and rebuild the session so the ladder
     /// actually serves from it. The API key is stored app-privately and
     /// injected as an environment variable; the config references the var

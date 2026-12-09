@@ -5,6 +5,8 @@
 //! approval → execute → terminal receipt (always paired).
 
 pub mod builtin;
+
+pub use builtin::github::{runtime_token, set_runtime_token};
 pub mod confinement;
 pub mod gate;
 pub mod plugin;

@@ -20,6 +20,24 @@ const TIMEOUT_SECS: u64 = 15;
 const MAX_BODY_BYTES: usize = 1_000_000;
 const TEXT_MAX_CHARS: usize = 6_000;
 
+/// The token the Android connector obtained. Memory only: the durable copy is
+/// sealed by the Android Keystore and re-injected after a restart. Writing it
+/// to a file here would put it on disk in the clear, which is the thing the
+/// Keystore storage exists to prevent.
+static RUNTIME_TOKEN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
+
+pub fn set_runtime_token(token: Option<String>) {
+    let cell = RUNTIME_TOKEN.get_or_init(|| std::sync::Mutex::new(None));
+    *cell.lock().unwrap_or_else(|e| e.into_inner()) =
+        token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+}
+
+pub fn runtime_token() -> Option<String> {
+    RUNTIME_TOKEN
+        .get()
+        .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -62,17 +80,23 @@ fn require_token(found: Option<String>) -> Result<String> {
     match found.map(|t| t.trim().to_string()) {
         Some(t) if !t.is_empty() => Ok(t),
         _ => Err(Error::Other(
-            "GitHub is not configured: set GITHUB_TOKEN, or write the token to \
-             <data_dir>/secrets/github_token"
+            "GitHub is not connected: open Connectors in the app and connect it, \
+             or set GITHUB_TOKEN for the CLI"
                 .into(),
         )),
     }
 }
 
+/// Environment first (the CLI), then the connector's in-memory token, then the
+/// legacy file a CLI user may still have.
 fn token(ctx: &ToolCtx) -> Result<String> {
-    let from_env = std::env::var("GITHUB_TOKEN").ok();
-    if from_env.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false) {
-        return require_token(from_env);
+    if let Ok(from_env) = std::env::var("GITHUB_TOKEN") {
+        if !from_env.trim().is_empty() {
+            return Ok(from_env);
+        }
+    }
+    if let Some(from_app) = runtime_token() {
+        return Ok(from_app);
     }
     let file = ctx.data_dir.join("secrets").join("github_token");
     require_token(std::fs::read_to_string(file).ok())
@@ -440,5 +464,20 @@ mod tests {
         assert!(text.contains("default branch main"));
         assert!(text.contains("3 stars"));
         assert!(text.contains("9 open items"));
+    }
+
+    #[test]
+    fn the_connectors_token_is_used_and_can_be_cleared() {
+        // Serialised against other tests that may touch the global: this is a
+        // process-wide cell, so hold the lock for the whole assertion block.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_runtime_token(Some("  gho_from_app  ".into()));
+        assert_eq!(runtime_token().as_deref(), Some("gho_from_app"));
+        set_runtime_token(Some("   ".into()));
+        assert_eq!(runtime_token(), None, "blank tokens must not count as connected");
+        set_runtime_token(Some("gho_again".into()));
+        set_runtime_token(None);
+        assert_eq!(runtime_token(), None);
     }
 }
