@@ -109,7 +109,7 @@ class AstridUiTest {
 
     private fun navigate(label: String, tag: String) {
         openDrawer()
-        compose.onNodeWithTag("drawer/$label").performClick()
+        compose.onNodeWithTag("drawer/$label").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag(tag).assertIsDisplayed()
     }
@@ -518,7 +518,7 @@ class AstridUiTest {
     @Test
     fun hamburgerOpensDrawerAndDrawerShowsSettings() {
         openDrawer()
-        compose.onNodeWithTag("drawer/Settings").assertIsDisplayed()
+        compose.onNodeWithTag("drawer/Settings").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         compose.onNodeWithTag("screen/Chat").assertExists()
     }
@@ -539,7 +539,7 @@ class AstridUiTest {
     @Test
     fun backClosesTheDrawer() {
         openDrawer()
-        compose.onNodeWithTag("drawer/Settings").assertIsDisplayed()
+        compose.onNodeWithTag("drawer/Settings").performScrollTo().assertIsDisplayed()
         compose.activity.onBackPressedDispatcher.onBackPressed()
         compose.waitForIdle()
         compose.onNodeWithTag("drawer/Settings").assertDoesNotExist()
@@ -548,7 +548,7 @@ class AstridUiTest {
     @Test
     fun backFromAScreenReturnsToChat() {
         openDrawer()
-        compose.onNodeWithTag("drawer/Sessions").performClick()
+        compose.onNodeWithTag("drawer/Sessions").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("screen/Sessions").assertIsDisplayed()
         compose.activity.onBackPressedDispatcher.onBackPressed()

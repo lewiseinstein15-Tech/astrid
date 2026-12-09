@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -59,7 +60,7 @@ class ScreenshotTest {
 
     private fun openSettings() {
         compose.onNodeWithTag("header/menu").performClick()
-        compose.onNodeWithTag("drawer/Settings").performClick()
+        compose.onNodeWithTag("drawer/Settings").performScrollTo().performClick()
         compose.waitForIdle()
     }
 

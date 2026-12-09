@@ -149,7 +149,12 @@ data class DrawerGroup(val title: String, val accent: Color, val items: List<Pai
 val drawerGroups: List<DrawerGroup> = listOf(
     DrawerGroup(
         "CHAT", AccentOrange,
-        listOf("Chat" to Screen.Chat, "Live trace" to Screen.LiveTrace)
+        listOf(
+            "Chat" to Screen.Chat,
+            "Workspace" to Screen.Workspace,
+            "Local models" to Screen.LocalModels,
+            "Live trace" to Screen.LiveTrace,
+        )
     ),
     DrawerGroup(
         "WORK", AccentCoral,

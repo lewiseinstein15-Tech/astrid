@@ -35,6 +35,8 @@ import uniffi.astrid_ffi.Bridge
  */
 enum class Screen(val title: String, val accent: Color) {
     Chat("Astrid", AccentOrange),
+    Workspace("Workspace", AccentOrange),
+    LocalModels("Local models", AccentGreen),
     LiveTrace("Live trace", AccentAmber),
     Agents("Agents", AccentCoral),
     Sessions("Sessions", AccentBlue),
@@ -113,6 +115,14 @@ fun AstridApp(bridge: Bridge) {
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         when (screen) {
+            Screen.Workspace -> WorkspaceScreen(bridge, onMenu = { drawerOpen = true }, onOpen = ::open)
+            // Phase 5: the no-key path. A new install can be answering
+            // questions without an account, so this is a first-class screen,
+            // not a buried setting.
+            Screen.LocalModels -> ScreenScaffold("Local models", AccentGreen, { drawerOpen = true }) {
+                SectionLabel("RUNS ON THIS PHONE · NO KEY", AccentGreen)
+                OnDeviceModelSection(bridge) { }
+            }
             Screen.Chat -> ChatScreen(
                 bridge = bridge,
                 chatEpoch = chatEpoch,

@@ -29,7 +29,7 @@ class LocalModelUiTest {
     fun providersScreenOffersBothTinyModels() {
         compose.onNodeWithTag("header/menu").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("drawer/Settings").performClick()
+        compose.onNodeWithTag("drawer/Settings").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("settings/provider").performClick()
         compose.waitForIdle()
