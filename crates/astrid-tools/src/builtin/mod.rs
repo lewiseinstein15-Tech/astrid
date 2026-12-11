@@ -1,10 +1,11 @@
-//! The 19 builtin tools, one group per file. All implementations are real —
+//! The 28 builtin tools, one group per file. All implementations are real —
 //! no stubs — and every fs/memory path flows through the shared vocabulary
 //! (confinement, memory verbs, skill index) rather than raw files.
 
 mod fs;
 pub mod github;
 pub mod github_files;
+pub mod github_pr;
 mod memory;
 mod meta;
 mod shell;
@@ -14,6 +15,9 @@ mod web;
 pub use fs::{FsEdit, FsGrep, FsLs, FsRead, FsWrite};
 pub use github::{GithubComment, GithubIssues, GithubRepo};
 pub use github_files::{GithubCreateBranch, GithubOpenPr, GithubReadFile, GithubWriteFile};
+pub use github_pr::{
+    GithubPrFiles, GithubPrMerge, GithubPrReview, GithubPrUpdate, GithubPrView,
+};
 pub use memory::{MemDreamTool, MemForgetImage, MemRecallTool, MemRememberTool};
 pub use meta::{AgentDelegate, CapabilityReport};
 pub use shell::ShellRun;

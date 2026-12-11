@@ -1323,9 +1323,26 @@ mod tests {
                     let mut buf: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 4096];
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                    // Read headers, then the body the headers declare. Breaking
+                    // at the blank line used to leave the body unread whenever
+                    // TCP split it from the headers, so the fake saw no tool
+                    // result and served phase 1 forever — a bigger system prompt
+                    // made that split common.
+                    let mut want: Option<usize> = None;
                     loop {
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
+                        if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            if want.is_none() {
+                                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                                let len = head
+                                    .lines()
+                                    .find_map(|l| l.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                want = Some(head_end + 4 + len);
+                            }
+                            if buf.len() >= want.unwrap_or(0) {
+                                break;
+                            }
                         }
                         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                         if remaining.is_zero() { break; }

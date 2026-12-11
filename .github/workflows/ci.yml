@@ -1,0 +1,65 @@
+name: CI
+
+# The two commands that have been run by hand after every change, now run by
+# GitHub on every push and PR. Nothing here builds a release APK: that needs
+# the NDK and a signing key, and stays on the maintainer's machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # One test fetches a real URL; it is a network check, not a logic check,
+      # and would make CI flaky for reasons that have nothing to do with a diff.
+      - run: cargo test --workspace -- --skip send_with_files_ingests_links_and_dedupes
+
+  android:
+    name: Android unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The .so files are build outputs and are not in git; Robolectric loads
+      # the host build from app/src/test/natives.
+      - name: Build the core for the JVM tests
+        run: |
+          cargo build -p astrid-ffi
+          mkdir -p android/app/src/test/natives
+          cp target/debug/libastrid_ffi.so android/app/src/test/natives/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install the platform and build tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Upload the test report when it fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-report
+          path: android/app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore

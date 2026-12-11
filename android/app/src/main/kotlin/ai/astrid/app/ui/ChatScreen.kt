@@ -128,11 +128,14 @@ fun ChatScreen(
     // Phase 6: a process that dies mid-turn leaves a marker; the chat says so
     // once instead of letting the answer vanish without a word.
     var interruptedNote by remember { mutableStateOf<String?>(null) }
+    var interruptedRequest by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        interruptedNote = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             ai.astrid.app.Diagnostics.takeInterruptedTurn(context)?.let { marker ->
-                "Astrid was stopped at ${ai.astrid.app.Diagnostics.interruptedAt(marker)} " +
-                    "while this turn was running. The turn did not finish."
+                interruptedNote = "Astrid was stopped at " +
+                    ai.astrid.app.Diagnostics.interruptedAt(marker) +
+                    " while this turn was running. The turn did not finish."
+                interruptedRequest = ai.astrid.app.Diagnostics.interruptedRequest(marker)
             }
         }
     }
@@ -383,9 +386,30 @@ fun ChatScreen(
                             Dot(AccentOrange)
                             Spacer(Modifier.width(8.dp))
                             KitText(note, TextMuted, 12, FontWeight.Medium, modifier = Modifier.weight(1f))
+                            // Retry is the user's decision, not the app's: the
+                            // turn died, so nothing was applied — but it may
+                            // have had side effects, so never resend silently.
+                            interruptedRequest?.let { request ->
+                                KitText(
+                                    "Retry", AccentOrange, 12, FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .testTag("chat/interrupted-retry")
+                                        .clickable {
+                                            interruptedNote = null
+                                            interruptedRequest = null
+                                            pendingSend = request
+                                        }
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
                             KitText(
                                 "Dismiss", AccentOrange, 12, FontWeight.SemiBold,
-                                modifier = Modifier.clickable { interruptedNote = null }
+                                modifier = Modifier
+                                    .testTag("chat/interrupted-dismiss")
+                                    .clickable {
+                                        interruptedNote = null
+                                        interruptedRequest = null
+                                    }
                             )
                         }
                     }

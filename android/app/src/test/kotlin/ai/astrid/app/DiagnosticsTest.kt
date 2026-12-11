@@ -137,6 +137,15 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun theDeadTurnsRequestComesBackSoItCanBeRetried() {
+        Diagnostics.markTurnStart(context, "summarise the build log")
+        val marker = Diagnostics.interruptedTurn(context)!!
+        assertTrue(Diagnostics.interruptedRequest(marker) == "summarise the build log")
+        assertTrue(Diagnostics.interruptedRequest("version: 1") == null)
+        Diagnostics.clearTurn(context)
+    }
+
+    @Test
     fun aTurnThatEndsLeavesNothingBehind() {
         Diagnostics.markTurnStart(context, "a turn that finishes")
         Diagnostics.clearTurn(context)

@@ -23,3 +23,6 @@ android/app/src/main/jniLibs/
 android/app/src/test/natives/
 android/.idea/
 *.log
+
+# A 2 MB screen recording left in the repo root by a capture tool.
+1000141377_compressed.mp4

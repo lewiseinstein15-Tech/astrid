@@ -889,6 +889,27 @@ mod dream_tests {
         let kernel = MemoryKernel::open(&dir).unwrap();
         let first = kernel.remember("Deploy notes", "run the script", "note").unwrap();
         plant(&dir, "page_duplicate0001", "Deploy notes", "run the script");
+        // `created` has second precision, so a remember() and a plant() in the
+        // same second tie and the keeper falls to the id tie-break — a coin
+        // flip that made this test fail about one run in five under load.
+        // Pin the planted copy one second later: "the older page wins" is the
+        // property under test, so make older mean older.
+        let mut planted = store::load_pages(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "page_duplicate0001")
+            .expect("the planted page is on disk");
+        let keeper_created = store::load_pages(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == first)
+            .expect("the remembered page is on disk")
+            .created;
+        let later = chrono::DateTime::parse_from_rfc3339(&keeper_created)
+            .expect("created is rfc3339")
+            + chrono::Duration::seconds(1);
+        planted.created = later.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        store::save(&dir, &planted).unwrap();
         let kernel = MemoryKernel::open(&dir).unwrap();
 
         let report = kernel.dream().unwrap();

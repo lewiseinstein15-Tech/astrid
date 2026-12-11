@@ -1,4 +1,4 @@
-//! The tool registry: the 23 builtins plus THE pipeline every call goes
+//! The tool registry: the 28 builtins plus THE pipeline every call goes
 //! through (ARCHITECTURE.md §3) — unknown check, started receipt, RiskGuard,
 //! PreToolUse hooks, permission gate, approval, execute, terminal receipt.
 //! Receipts always pair: exactly one terminal event per started receipt.
@@ -141,7 +141,7 @@ impl ToolRegistry {
         }
     }
 
-    /// Register the 23 builtins in menu order.
+    /// Register the 28 builtins in menu order.
     pub fn with_builtins() -> Self {
         use crate::builtin::*;
         let mut registry = Self::new();
@@ -167,6 +167,11 @@ impl ToolRegistry {
             Arc::new(GithubWriteFile),
             Arc::new(GithubCreateBranch),
             Arc::new(GithubOpenPr),
+            Arc::new(GithubPrView),
+            Arc::new(GithubPrFiles),
+            Arc::new(GithubPrReview),
+            Arc::new(GithubPrUpdate),
+            Arc::new(GithubPrMerge),
             Arc::new(AgentDelegate),
             Arc::new(CapabilityReport::new(registry.tool_names.clone())),
         ] {
@@ -1024,7 +1029,7 @@ mod tests {
     async fn registry_exposes_names_definitions_and_redaction() {
         let registry = ToolRegistry::with_builtins();
         let names = registry.names();
-        assert_eq!(names.len(), 23, "23 builtins registered: {names:?}");
+        assert_eq!(names.len(), 28, "28 builtins registered: {names:?}");
         for expected in [
             "fs_read",
             "fs_write",
@@ -1037,6 +1042,11 @@ mod tests {
             "mem_forget",
             "skills_list",
             "skills_load",
+            "github_pr_view",
+            "github_pr_files",
+            "github_pr_review",
+            "github_pr_update",
+            "github_pr_merge",
             "web_fetch",
             "agent_delegate",
             "capability_report",
@@ -1048,7 +1058,7 @@ mod tests {
         assert!(registry.get("definitely-not-a-tool").is_none());
 
         let defs = registry.definitions();
-        assert_eq!(defs.len(), 23);
+        assert_eq!(defs.len(), 28);
         for def in &defs {
             assert!(def.description.len() > 10, "{def:?}");
             assert_eq!(def.parameters_json_schema["type"], "object");
@@ -1115,7 +1125,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            report.content.contains("Tools (23)"),
+            report.content.contains("Tools (28)"),
             "got: {}",
             report.content
         );

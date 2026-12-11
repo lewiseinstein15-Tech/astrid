@@ -133,7 +133,7 @@ mod tests {
             .unwrap();
         assert_eq!(first.content, again.content, "deterministic report");
         assert!(
-            first.content.contains("Tools (23)"),
+            first.content.contains("Tools (28)"),
             "got: {}",
             first.content
         );

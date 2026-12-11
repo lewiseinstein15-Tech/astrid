@@ -53,7 +53,8 @@ class InterruptedTurnTest {
             compose.onAllNodesWithTag("chat/interrupted").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("chat/interrupted").assertIsDisplayed()
-        compose.onNodeWithText("Dismiss").performClick()
+        compose.onNodeWithTag("chat/interrupted-retry").assertIsDisplayed()
+        compose.onNodeWithTag("chat/interrupted-dismiss").performClick()
         compose.onAllNodesWithTag("chat/interrupted").assertCountEquals(0)
 
         // Consumed: a second launch must not repeat the line.

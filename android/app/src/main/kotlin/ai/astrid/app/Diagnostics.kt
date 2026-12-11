@@ -296,6 +296,14 @@ object Diagnostics {
             ?.let { runCatching { it.readText() }.getOrNull() }
             ?.takeIf { it.isNotBlank() }
 
+    /** The request the dead turn was running, so the user can retry it. */
+    fun interruptedRequest(marker: String): String? =
+        marker.lineSequence()
+            .firstOrNull { it.startsWith("request: ") }
+            ?.removePrefix("request: ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
     /** The marker, consumed — the chat announces it once. */
     fun takeInterruptedTurn(context: Context): String? {
         val text = interruptedTurn(context) ?: return null
