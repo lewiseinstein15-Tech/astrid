@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Astrid Browser Sandbox — architecture</title>
+<style>
+  :root{
+    --bg:#0b1014; --panel:#111a20; --panel2:#0e161b; --line:#22323c;
+    --ink:#dfe9ee; --dim:#8fa3ae; --faint:#5d7480;
+    --amber:#f0b429; --amber-d:#3a2c10; --cyan:#4fd1c5; --cyan-d:#0d2f2c;
+    --red:#e06c75; --red-d:#3a1a1d; --violet:#b392f0; --violet-d:#241a35;
+    --green:#7ec699; --green-d:#12301f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+       padding:28px 32px 34px;width:1500px}
+  h1{font-size:26px;letter-spacing:.14em;margin:0;font-weight:700}
+  h1 span{color:var(--amber)}
+  .sub{color:var(--dim);margin-top:6px;font-size:13.5px}
+  .rule{height:1px;background:linear-gradient(90deg,var(--amber),#22323c 40%,transparent);margin:18px 0 20px}
+  .band{border:1px solid var(--line);border-radius:12px;background:var(--panel);margin:0 0 12px;overflow:hidden}
+  .band > .hd{display:flex;align-items:center;gap:12px;padding:9px 14px;
+              border-bottom:1px solid var(--line);background:var(--panel2)}
+  .tag{font-size:10.5px;letter-spacing:.16em;padding:2px 7px;border-radius:5px;
+       border:1px solid currentColor;white-space:nowrap}
+  .tag.rust{color:var(--amber);background:var(--amber-d)}
+  .tag.kotlin{color:var(--cyan);background:var(--cyan-d)}
+  .tag.engine{color:var(--green);background:var(--green-d)}
+  .tag.loop{color:var(--red);background:var(--red-d)}
+  .band > .hd .t{font-size:13px;letter-spacing:.06em;font-weight:600}
+  .band > .hd .n{color:var(--faint);font-size:11.5px;margin-left:auto}
+  .band > .bd{padding:12px 14px}
+  .row{display:flex;gap:10px;margin-bottom:9px}
+  .row:last-child{margin-bottom:0}
+  .box{border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#0c141a;flex:1;min-width:0}
+  .box .k{font-size:11px;letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
+  .box .v{font-size:12.5px;color:var(--ink);margin-top:2px}
+  .box .d{font-size:11.5px;color:var(--dim);margin-top:3px}
+  .box.hot{border-color:#4a3a17;background:#141008}
+  .box.cool{border-color:#16403c;background:#08181a}
+  .box.warn{border-color:#4a2427;background:#160c0e}
+  .box.ok{border-color:#1f4630;background:#0a1710}
+  .flow{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--faint);
+        font-size:11.5px;letter-spacing:.08em;margin:6px 0 10px}
+  .flow .a{color:var(--amber)} .flow .b{color:var(--cyan)}
+  .flow .lbl{border:1px dashed var(--line);border-radius:6px;padding:3px 9px;color:var(--dim)}
+  .loop{display:flex;align-items:stretch}
+  .step{flex:1;border:1px solid var(--line);background:#0c141a;padding:9px 10px}
+  .step:not(:last-child){border-right:none}
+  .step:first-child{border-radius:9px 0 0 9px}
+  .step:last-child{border-radius:0 9px 9px 0}
+  .step .n{font-size:10px;color:var(--faint);letter-spacing:.14em}
+  .step .s{font-size:13px;font-weight:600;margin-top:2px}
+  .step .m{font-size:11px;color:var(--dim);margin-top:3px}
+  .step.gate{background:#140f08;border-color:#4a3a17}
+  .step.rec{background:#0a1710;border-color:#1f4630}
+  .defs{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
+  .def{border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#0c141a}
+  .def .id{font-size:10.5px;color:var(--red);letter-spacing:.12em}
+  .def .t{font-size:12px;margin-top:2px}
+  .def .c{font-size:11px;color:var(--dim);margin-top:3px}
+  .legend{display:flex;gap:16px;color:var(--faint);font-size:11px;margin-top:14px}
+  .legend b{color:var(--dim);font-weight:600}
+  .foot{margin-top:16px;color:var(--faint);font-size:11px;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+
+<h1>ASTRID <span>BROWSER SANDBOX</span></h1>
+<div class="sub">The agent drives a real browser through the same gate, receipts and audit as every other tool.
+The page is hostile input from the first byte.</div>
+<div class="rule"></div>
+
+<div class="band">
+  <div class="hd"><span class="tag rust">RUST CORE</span><span class="t">Policy, approval, audit — the brain</span><span class="n">astrid-core · astrid-tools · astrid-ffi</span></div>
+  <div class="bd">
+    <div class="row">
+      <div class="box hot"><div class="k">tools</div><div class="v">browser_* ×12</div><div class="d">open · observe · read · capture · wait · tabs · act · upload · downloads · session · site_policy · handover</div></div>
+      <div class="box hot"><div class="k">dispatch</div><div class="v">8-stage pipeline</div><div class="d">risk → hooks → gate → approval → execute → receipt</div></div>
+      <div class="box hot"><div class="k">judgement</div><div class="v">irreversibility</div><div class="d">buy/pay/submit/send/delete always ask — no grant overrides</div></div>
+    </div>
+    <div class="row">
+      <div class="box hot"><div class="k">grants</div><div class="v">per-site approval</div><div class="d">one ask per (session, host), stored in approval_rules</div></div>
+      <div class="box warn"><div class="k">defense</div><div class="v">taint tracking</div><div class="d">page-derived strings into an egress sink need explicit approval</div></div>
+      <div class="box ok"><div class="k">proof</div><div class="v">receipts + envelopes</div><div class="d">browser.* radar-Q kinds, redacted at rest, replayable</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow">
+  <span class="a">▼</span><span class="lbl">BrowserHost trait · sync call with deadline</span>
+  <span class="b">▲</span><span class="lbl">browser.frame / .action / .barrier / .handover</span>
+  <span class="a">▼</span><span class="lbl">cancel on timeout — a late click never lands</span>
+</div>
+
+<div class="band">
+  <div class="hd"><span class="tag kotlin">KOTLIN RUNTIME</span><span class="t">The browser — its own process, its own cookie jar</span><span class="n">:browser · no access to the core's store or keys</span></div>
+  <div class="bd">
+    <div class="row">
+      <div class="box cool"><div class="k">session</div><div class="v">SessionHost · TabPool</div><div class="d">4 tabs/session, 8 global · PageKeeper</div></div>
+      <div class="box cool"><div class="k">control plane</div><div class="v">CdpDriver</div><div class="d">abstract socket · JSON-RPC · no Runtime.enable</div></div>
+      <div class="box cool"><div class="k">fallback</div><div class="v">PageBridge</div><div class="d">in-page control, no debug socket</div></div>
+    </div>
+    <div class="row">
+      <div class="box cool"><div class="k">perception</div><div class="v">page.js ⊕ AXTree → Fusion</div><div class="d">refs @e1…@e400 · states · secrets masked · delta vs last step</div></div>
+      <div class="box cool"><div class="k">identity</div><div class="v">Desktop / Mobile profile</div><div class="d">UA-CH · viewport · IdentityScript · InputPacing · language</div></div>
+      <div class="box cool"><div class="k">render</div><div class="v">VirtualDisplay → ImageReader</div><div class="d">page thinks it is visible · 1 CSS px = 1 px · PNG on demand</div></div>
+    </div>
+    <div class="row">
+      <div class="box cool"><div class="k">barrier</div><div class="v">classify → backoff → identity → slow → human</div><div class="d">403/429/503 · captcha · JS challenge</div></div>
+      <div class="box cool"><div class="k">vault</div><div class="v">downloads + uploads</div><div class="d">quarantine by sha256 · upload from workspace only</div></div>
+      <div class="box cool"><div class="k">human</div><div class="v">Handover</div><div class="d">same WebView, same form state · tools pause</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow">
+  <span class="a">▼</span><span class="lbl">CDP over webview_devtools_remote_&lt;pid&gt; · real input events</span>
+  <span class="b">▲</span><span class="lbl">frames · network · dialogs</span>
+</div>
+
+<div class="band">
+  <div class="hd"><span class="tag engine">ENGINE + NETWORK</span><span class="t">System WebView — no Chromium in the APK</span><span class="n">per-session data dir · proxy · egress policy</span></div>
+  <div class="bd">
+    <div class="row">
+      <div class="box ok"><div class="k">engine</div><div class="v">System WebView</div><div class="d">Chrome renderer, updated by the system</div></div>
+      <div class="box ok"><div class="k">state</div><div class="v">cookies · storage</div><div class="d">one jar per session process · purge wipes it</div></div>
+      <div class="box warn"><div class="k">egress</div><div class="v">proxy + policy</div><div class="d">no loopback/LAN · no file:/content:/intent: · Fetch interception if the probe says yes</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="band">
+  <div class="hd"><span class="tag loop">THE LOOP</span><span class="t">One turn, end to end</span><span class="n">every arrow is a receipt</span></div>
+  <div class="bd">
+    <div class="loop">
+      <div class="step"><div class="n">01</div><div class="s">Observe</div><div class="m">snapshot + refs + delta</div></div>
+      <div class="step"><div class="n">02</div><div class="s">Decide</div><div class="m">model picks @ref</div></div>
+      <div class="step gate"><div class="n">03</div><div class="s">Gate</div><div class="m">risk · site grant · irreversible</div></div>
+      <div class="step gate"><div class="n">04</div><div class="s">Approve</div><div class="m">user, or a live grant</div></div>
+      <div class="step"><div class="n">05</div><div class="s">Act</div><div class="m">real mouse / keys</div></div>
+      <div class="step"><div class="n">06</div><div class="s">Settle</div><div class="m">DOM quiet + network idle</div></div>
+      <div class="step"><div class="n">07</div><div class="s">Verify</div><div class="m">effect diff + read-back</div></div>
+      <div class="step rec"><div class="n">08</div><div class="s">Receipt</div><div class="m">envelope + audit + taint</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="band">
+  <div class="hd"><span class="tag loop">THREAT MODEL</span><span class="t">Eight threats, eight controls</span><span class="n">§3 of ARCHITECTURE.md</span></div>
+  <div class="bd">
+    <div class="defs">
+      <div class="def"><div class="id">T1</div><div class="t">Page instructs the model</div><div class="c">untrusted wrap + taint into egress</div></div>
+      <div class="def"><div class="id">T2</div><div class="t">Page steals keys</div><div class="c">runtime has no store, config or client</div></div>
+      <div class="def"><div class="id">T3</div><div class="t">Malicious download</div><div class="c">quarantine, sniff, never auto-open</div></div>
+      <div class="def"><div class="id">T4</div><div class="t">Upload exfiltration</div><div class="c">workspace-confined, always asks</div></div>
+      <div class="def"><div class="id">T5</div><div class="t">Another app on the debug socket</div><div class="c">session-scoped enable · per-session jar · hardened mode</div></div>
+      <div class="def"><div class="id">T6</div><div class="t">SSRF into the LAN</div><div class="c">no private ranges, no file:/intent:</div></div>
+      <div class="def"><div class="id">T7</div><div class="t">Fingerprint arms race</div><div class="c">measured self-test, not claims</div></div>
+      <div class="def"><div class="id">T8</div><div class="t">Resource abuse</div><div class="c">tab budgets · rate · page_limit · memory</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="legend">
+  <span><b>Not copied from Mika:</b> one shared cookie jar, release-mode debug socket without a threat note, arbitrary JS eval by default, 13 k lines of browser UI.</span>
+  <span><b>Kept from Mika:</b> virtual display, CDP control, desktop identity, no Runtime.enable, fusion refs, settle, pacing, takeover.</span>
+</div>
+<div class="foot">
+  <span>Astrid Browser Sandbox · proposal for approval · docs/browser-sandbox/ARCHITECTURE.md</span>
+  <span>engine: system WebView · no bundled Chromium · APK stays ~39 MB</span>
+</div>
+
+</body>
+</html>

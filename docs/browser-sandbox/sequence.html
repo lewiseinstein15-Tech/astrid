@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Astrid Browser Sandbox — one action, in time</title>
+<style>
+  :root{
+    --bg:#0b1014; --panel:#111a20; --panel2:#0e161b; --line:#22323c;
+    --ink:#dfe9ee; --dim:#8fa3ae; --faint:#5d7480;
+    --amber:#f0b429; --cyan:#4fd1c5; --red:#e06c75; --violet:#b392f0;
+    --green:#7ec699;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:13.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+       padding:26px 30px;width:1500px}
+  h1{font-size:22px;letter-spacing:.13em;margin:0;font-weight:700}
+  h1 span{color:var(--amber)}
+  .sub{color:var(--dim);margin:6px 0 0;font-size:13px}
+  .rule{height:1px;background:linear-gradient(90deg,var(--amber),#22323c 45%,transparent);margin:16px 0 18px}
+
+  .lanes{display:grid;grid-template-columns:1.05fr 1.25fr 1fr 1.25fr 1fr;
+         border:1px solid var(--line);border-radius:10px 10px 0 0;overflow:hidden}
+  .lane{padding:9px 10px;background:var(--panel2);border-right:1px solid var(--line);text-align:center}
+  .lane:last-child{border-right:none}
+  .lane .who{font-size:12.5px;font-weight:700;letter-spacing:.06em}
+  .lane .what{font-size:10.5px;color:var(--faint);margin-top:2px;letter-spacing:.08em}
+  .l1 .who,.l2 .who{color:var(--amber)} .l3 .who{color:var(--violet)}
+  .l4 .who{color:var(--cyan)} .l5 .who{color:var(--green)}
+
+  .grid{display:grid;grid-template-columns:1.05fr 1.25fr 1fr 1.25fr 1fr;
+        border:1px solid var(--line);border-top:none;border-radius:0 0 10px 10px;overflow:hidden}
+  .phase{grid-column:1/6;background:#0d151a;border-top:1px solid var(--line);
+         padding:5px 12px;font-size:10.5px;letter-spacing:.2em;color:var(--faint)}
+  .phase b{color:var(--dim);font-weight:600}
+  .msg{display:flex;align-items:center;gap:8px;padding:5px 8px;min-height:32px}
+  .msg .lbl{font-size:12px;color:var(--ink);white-space:nowrap;
+            background:#0c141a;border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+  .msg .ln{flex:1;height:1px;background:var(--line)}
+  .msg .tip{font-size:11px;color:var(--dim)}
+  .msg .note{font-size:10.5px;color:var(--faint);white-space:nowrap}
+  .r .tip{color:var(--amber)} .b .tip{color:var(--cyan)}
+  .v .tip{color:var(--violet)} .g .tip{color:var(--green)}
+  .hot .lbl{border-color:#4a3a17;background:#141008}
+  .danger .lbl{border-color:#4a2427;background:#160c0e}
+
+  .notes{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:14px}
+  .note-card{border:1px solid var(--line);border-radius:9px;padding:9px 11px;background:var(--panel)}
+  .note-card .h{font-size:10.5px;letter-spacing:.14em;color:var(--faint)}
+  .note-card .t{font-size:12px;margin-top:3px;color:var(--ink)}
+  .note-card .c{font-size:11.5px;color:var(--dim);margin-top:4px}
+  .foot{margin-top:14px;color:var(--faint);font-size:11px;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+
+<h1>ASTRID BROWSER SANDBOX — <span>ONE ACTION, IN TIME</span></h1>
+<div class="sub">A single click, from the model's decision to the audit row. Two places can stop it: the gate, and the human.</div>
+<div class="rule"></div>
+
+<div class="lanes">
+  <div class="lane l1"><div class="who">MODEL</div><div class="what">provider rung</div></div>
+  <div class="lane l2"><div class="who">CORE</div><div class="what">tools · gate · receipts · store</div></div>
+  <div class="lane l3"><div class="who">YOU</div><div class="what">approval · takeover</div></div>
+  <div class="lane l4"><div class="who">RUNTIME</div><div class="what">:browser · CDP · perception</div></div>
+  <div class="lane l5"><div class="who">WEBVIEW</div><div class="what">system engine</div></div>
+</div>
+
+<div class="grid">
+
+  <div class="phase" style="grid-row:1"><b>OBSERVE</b> — the model has no page yet</div>
+  <div class="msg r" style="grid-row:2;grid-column:1/3"><span class="lbl">browser_observe</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg r" style="grid-row:3;grid-column:2/5"><span class="lbl">observe(tab)</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg b" style="grid-row:4;grid-column:4/6"><span class="lbl">page.js ⊕ AXTree</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg v" style="grid-row:5;grid-column:4/6"><span class="tip">◀</span><span class="ln"></span><span class="lbl">elements · text · frame</span></div>
+  <div class="msg g" style="grid-row:6;grid-column:2/5"><span class="tip">◀</span><span class="ln"></span><span class="lbl">PageView(snapshot_id, @e1…)</span><span class="note">wrapped &lt;untrusted&gt;</span></div>
+  <div class="msg g" style="grid-row:7;grid-column:1/3"><span class="tip">◀</span><span class="ln"></span><span class="lbl">observation + delta</span><span class="note">receipt written</span></div>
+
+  <div class="phase" style="grid-row:8"><b>DECIDE → GATE</b> — the model asks for a click; the gate judges it</div>
+  <div class="msg r" style="grid-row:9;grid-column:1/3"><span class="lbl">browser_act @e12</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg r hot" style="grid-row:10;grid-column:2/4"><span class="lbl">risk = Write · irreversible? · grant?</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg v danger" style="grid-row:11;grid-column:2/4"><span class="lbl">ask: "Click 'Place order' on shop.example"</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg v" style="grid-row:12;grid-column:2/4"><span class="tip">◀</span><span class="ln"></span><span class="lbl">allow</span><span class="note">grant stored in approval_rules</span></div>
+
+  <div class="phase" style="grid-row:13"><b>ACT</b> — real input events, paced like a hand</div>
+  <div class="msg r" style="grid-row:14;grid-column:2/5"><span class="lbl">act(click @e12)</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg b" style="grid-row:15;grid-column:4/6"><span class="lbl">Input.dispatchMouseEvent</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg v" style="grid-row:16;grid-column:4/6"><span class="tip">◀</span><span class="ln"></span><span class="lbl">navigation · DOM mutations · XHR</span></div>
+
+  <div class="phase" style="grid-row:17"><b>SETTLE → VERIFY</b> — did it actually do anything?</div>
+  <div class="msg b" style="grid-row:18;grid-column:4/5"><span class="lbl">settle: DOM quiet + network idle</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg v" style="grid-row:19;grid-column:4/6"><span class="tip">◀</span><span class="ln"></span><span class="lbl">new snapshot · effect diff</span></div>
+  <div class="msg g" style="grid-row:20;grid-column:2/5"><span class="tip">◀</span><span class="ln"></span><span class="lbl">ActOutcome(ran, effect, snapshot)</span></div>
+
+  <div class="phase" style="grid-row:21"><b>RECORD</b> — the turn cannot end without proof</div>
+  <div class="msg g" style="grid-row:22;grid-column:2/6"><span class="lbl">receipt + browser.action envelope + audit row + taint mark</span><span class="ln"></span><span class="tip">▶</span></div>
+  <div class="msg g" style="grid-row:23;grid-column:1/3"><span class="tip">◀</span><span class="ln"></span><span class="lbl">result: "clicked, now on the confirmation page"</span></div>
+
+</div>
+
+<div class="notes">
+  <div class="note-card"><div class="h">IF THE GATE SAYS NO</div><div class="t">Denied is a receipt, not silence</div>
+    <div class="c">The model gets <b>denied: &lt;reason&gt;</b> and the turn continues — it can ask you, read more, or stop. Nothing reaches the page.</div></div>
+  <div class="note-card"><div class="h">IF THE PAGE BLOCKS</div><div class="t">Barrier → ladder → you</div>
+    <div class="c">403 / 429 / captcha / JS challenge: back off, switch identity, slow down, then <b>handover</b> — the same WebView moves to a full screen, you finish 2FA, tools resume. Never a silent retry loop.</div></div>
+  <div class="note-card"><div class="h">IF THE CALL TIMES OUT</div><div class="t">The action is cancelled</div>
+    <div class="c">A late click never lands after the core recorded failure. The runtime aborts the CDP call, the receipt says <b>cancelled</b>, and <b>browser.late_result</b> is logged if anything arrives.</div></div>
+</div>
+
+<div class="foot">
+  <span>docs/browser-sandbox/ARCHITECTURE.md · §2.3 the loop, §2.4 the gate, §3 the threats</span>
+  <span>every arrow that crosses the seam is bounded in time and recorded</span>
+</div>
+
+</body>
+</html>
