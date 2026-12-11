@@ -44,6 +44,30 @@
   never sees it. `registry::tests::the_github_tools_are_actually_registered`
   guards the GitHub set; check the shipped `.so` for the tool name strings
   before publishing.
+- The GitHub connector has a live proof, not just fakes:
+  `ASTRID_LIVE_REPO=owner/name cargo test -p astrid-tools --lib live_pr_loop -- --ignored`
+  drives branch → file → PR → view → files → review → edit → merge through
+  `api.github.com` with the tools themselves, merges into a throwaway base
+  branch and deletes both branches. It leaves one closed PR as its receipt.
+  Run it after touching `builtin/github*.rs`; the unit tests only prove the
+  request shape.
+- Two flake shapes cost a release cycle, both worth knowing:
+  a fake server must read the body (`Content-Length`) before deciding what it
+  saw — stopping at `\r\n\r\n` made `spawn_two_phase_sse` replay phase 1
+  whenever TCP split the body off; and any test that orders by `created`
+  must break same-second ties explicitly, because `ids::now_iso` is
+  second-precision and the keeper then falls to an id coin flip.
+- CI (`.github/workflows/ci.yml`) runs both suites on push. Do not use
+  `android-actions/setup-android`: it still installs the retired `tools`
+  package and fails before any test. The runner image ships the SDK; install
+  only `platforms;android-36` and `build-tools;36.0.0` with its `sdkmanager`.
+  The `.so` files are gitignored, so CI builds the host core for Robolectric
+  first. The network-bound FFI test is skipped by name in CI.
+- The builtin count lives in three places that must agree: `ToolRegistry::
+  with_builtins` (28 entries), the `registry_exposes_names_definitions_and_
+  redaction` assertions (`names.len()`, `defs.len()`), and
+  `builtin/meta.rs`'s capability report (`Tools (28)`).
+
 - Native lib + bindings: the release profile sets `strip = true`, which also
   strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:
   `CARGO_PROFILE_RELEASE_STRIP=false cargo build -p astrid-ffi --release`,
