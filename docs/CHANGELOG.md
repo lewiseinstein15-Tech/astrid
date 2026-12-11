@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 (versionCode 50000) — the field report, answered
+
+- **The problem report says whether anything crashed.** Every exit line
+  carries plain English ("was reclaimed by the system under memory pressure —
+  not a crash", "was swiped away by you — not a crash"), and a verdict line
+  counts the real faults over the last five exits. The About screen shows it.
+- **A turn killed with the process is announced.** A turn start writes
+  `diagnostics/turn-in-flight.txt`, cleared when the turn ends. If the process
+  dies first, the next launch says so once in the chat ("Astrid was stopped at
+  00:48:36 while this turn was running. The turn did not finish.") and the
+  report names it.
+- **Phase 3 got its test.** `TurnNotifierTest` proves nothing is posted in the
+  foreground, the channel is LOW importance, and long answers are truncated to
+  one line. 0.4.0's honesty pass (read-only shell free, missing program named,
+  quoted paths resolved) is listed in `docs/RELEASE-0.4.0.md`.
+
 ## 0.2.7 (versionCode 2070) — on-device model quality
 
 - **Answers read as answers.** Model replies are markdown (`**bold**`,

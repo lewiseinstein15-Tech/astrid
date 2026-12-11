@@ -125,6 +125,17 @@ fun ChatScreen(
     var messages by remember { mutableStateOf(loadMessages(bridge)) }
     var sending by remember { mutableStateOf(false) }
     var pendingSend by remember { mutableStateOf<String?>(null) }
+    // Phase 6: a process that dies mid-turn leaves a marker; the chat says so
+    // once instead of letting the answer vanish without a word.
+    var interruptedNote by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        interruptedNote = withContext(Dispatchers.IO) {
+            ai.astrid.app.Diagnostics.takeInterruptedTurn(context)?.let { marker ->
+                "Astrid was stopped at ${ai.astrid.app.Diagnostics.interruptedAt(marker)} " +
+                    "while this turn was running. The turn did not finish."
+            }
+        }
+    }
     // The user's own row, shown the moment they hit send: the store only
     // gains it when the turn lands, so a long turn used to answer into an
     // empty transcript with no question above it.
@@ -216,9 +227,11 @@ fun ChatScreen(
         // The bridge call blocks for the whole turn (Rust block_on + HTTP);
         // on Dispatchers.Main it would freeze compose for the duration
         // (AppNotIdleException, ANR on a device with a slow provider).
+        withContext(Dispatchers.IO) { ai.astrid.app.Diagnostics.markTurnStart(context, text) }
         val outcome = withContext(Dispatchers.IO) {
             runCatching { bridge.sendMessageWithFiles(text, paths) }
         }
+        withContext(Dispatchers.IO) { ai.astrid.app.Diagnostics.clearTurn(context) }
         outcome.onSuccess { reply ->
             // Phase 4: keep the honest fallback receipt from the reply.
             fallbackReason = reply.fallbackReason
@@ -358,6 +371,26 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { CoreCard(info, bridge.greeting()) }
+            interruptedNote?.let { note ->
+                item {
+                    Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("chat/interrupted"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Dot(AccentOrange)
+                            Spacer(Modifier.width(8.dp))
+                            KitText(note, TextMuted, 12, FontWeight.Medium, modifier = Modifier.weight(1f))
+                            KitText(
+                                "Dismiss", AccentOrange, 12, FontWeight.SemiBold,
+                                modifier = Modifier.clickable { interruptedNote = null }
+                            )
+                        }
+                    }
+                }
+            }
             if (messages.isEmpty()) {
                 item {
                     Card {

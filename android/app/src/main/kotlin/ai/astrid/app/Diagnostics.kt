@@ -149,11 +149,51 @@ object Diagnostics {
                 exits.map { e ->
                     val when0 = stamp.format(Date(e.timestamp))
                     val desc = e.description ?: ""
-                    val extra = if (desc.isEmpty()) "" else " — $desc"
-                    "exit: ${reasonName(e.reason)} at $when0$extra"
+                    val raw = if (desc.isEmpty()) "" else " [$desc]"
+                    "exit: ${reasonName(e.reason)} at $when0 — ${explain(e.reason, desc)}$raw"
                 }
             }
         }.getOrElse { listOf("exit info: unavailable (${it.message})") }
+    }
+
+    /**
+     * Plain English for one exit: the app says whether this was a problem or
+     * a normal death. The 0.3.4 report showed "OTHER — reclaim_process_start"
+     * and "USER REQUESTED — remove task", which read like faults; neither is.
+     */
+    fun explain(reason: Int, description: String): String {
+        val detail = description.trim()
+        return when (reason) {
+            ApplicationExitInfo.REASON_CRASH -> "crashed (uncaught exception) — a real problem"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "crashed in native code — a real problem"
+            ApplicationExitInfo.REASON_ANR -> "stopped responding (ANR) — a real problem"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "was killed for memory — not a crash"
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
+                "was killed for using too much CPU — not a crash"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "was swiped away by you — not a crash"
+            ApplicationExitInfo.REASON_SIGNALED ->
+                "was killed by a signal${if (detail.isEmpty()) "" else " ($detail)"} — not a crash"
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED ->
+                "was replaced by an install — not a crash"
+            ApplicationExitInfo.REASON_OTHER ->
+                if (detail.contains("reclaim", ignoreCase = true)) {
+                    "was reclaimed by the system under memory pressure — not a crash"
+                } else if (detail.isEmpty()) {
+                    "was stopped by the system, no reason given — not a crash"
+                } else {
+                    "was stopped by the system ($detail) — not a crash"
+                }
+            else -> "exited (reason $reason)"
+        }
+    }
+
+    /** True when this exit reason means something went wrong in Astrid. */
+    fun isFault(reason: Int): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_CRASH,
+        ApplicationExitInfo.REASON_CRASH_NATIVE,
+        ApplicationExitInfo.REASON_ANR,
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> true
+        else -> false
     }
 
     private fun reasonName(reason: Int): String = when (reason) {
@@ -201,11 +241,89 @@ object Diagnostics {
         return exitInfo(context).firstOrNull() ?: "no problem recorded"
     }
 
-    /** The full report: header + exit info + the newest record in full. */
+    /**
+     * One sentence over the last exits: how many were real faults and what
+     * the rest were. A report full of "OTHER" lines should not read as five
+     * crashes when nothing crashed.
+     */
+    fun verdict(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "verdict: exit history needs Android 11+"
+        }
+        val exits = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+        }.getOrElse { return "verdict: unavailable (${it.message})" }
+        if (exits.isEmpty()) return "verdict: no previous exit recorded yet"
+        val faults = exits.count { isFault(it.reason) }
+        val head = if (faults == 0) {
+            "no crash or ANR in the last ${exits.size} exits"
+        } else {
+            "$faults of the last ${exits.size} exits were faults (crash, ANR or CPU) — see below"
+        }
+        val others = exits.filterNot { isFault(it.reason) }
+            .groupingBy { explain(it.reason, it.description ?: "") }.eachCount()
+            .entries.joinToString(", ") { "${it.value}× ${it.key}" }
+        return "verdict: $head" + (if (others.isEmpty()) "" else " ($others)")
+    }
+
+    // ------------------------------------------------------------------
+    // Turn heartbeat: was a turn running when the process died?
+    // ------------------------------------------------------------------
+
+    private const val TURN_MARKER = "turn-in-flight.txt"
+
+    /** Called when a turn starts. If the process dies, the marker survives. */
+    fun markTurnStart(context: Context, request: String) {
+        runCatching {
+            dir(context).resolve(TURN_MARKER).writeText(
+                "started: ${stamp.format(Date())}\n" +
+                    "version: ${version(context)}\n" +
+                    "request: ${request.take(200)}\n"
+            )
+        }
+    }
+
+    /** Called when the turn ends, however it ends. */
+    fun clearTurn(context: Context) {
+        runCatching { dir(context).resolve(TURN_MARKER).delete() }
+    }
+
+    /** The marker WITHOUT consuming it — the report reads it. */
+    fun interruptedTurn(context: Context): String? =
+        dir(context).resolve(TURN_MARKER)
+            .takeIf { it.exists() }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+
+    /** The marker, consumed — the chat announces it once. */
+    fun takeInterruptedTurn(context: Context): String? {
+        val text = interruptedTurn(context) ?: return null
+        clearTurn(context)
+        return text
+    }
+
+    /** `started: 2026-12-11 00:48:36` → `00:48:36`, for the chat line. */
+    fun interruptedAt(marker: String): String =
+        marker.lineSequence()
+            .firstOrNull { it.startsWith("started: ") }
+            ?.removePrefix("started: ")
+            ?.trim()
+            ?.takeLast(8)
+            ?: "an unknown time"
+
+    /** The full report: header + verdict + exit info + the newest record. */
     fun fullReport(context: Context): String {
         val body = StringBuilder()
         body.append("Astrid problem report ").append(stamp.format(Date())).append('\n')
         body.append("version: ").append(version(context)).append('\n')
+        body.append(verdict(context)).append('\n')
+        interruptedTurn(context)?.let { marker ->
+            body.append(
+                "turn in flight when the process died: started " +
+                    interruptedAt(marker) + " (that turn did not finish)\n"
+            )
+        }
         exitInfo(context).forEach { body.append(it).append('\n') }
         lastProblemFile(context)?.let {
             body.append("\n--- newest record: ").append(it.name).append(" ---\n")

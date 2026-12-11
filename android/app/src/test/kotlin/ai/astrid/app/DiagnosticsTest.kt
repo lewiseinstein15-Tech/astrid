@@ -80,6 +80,70 @@ class DiagnosticsTest {
         assertTrue(lines.first().startsWith("exit info:") || lines.first().startsWith("exit: "))
     }
 
+    // ---- Phase 6: the 0.3.4 report must read as what it is ----------------
+
+    @Test
+    fun theExitReasonsInTheFieldReportAreExplainedAsNormal() {
+        // Exactly what the 0.3.4 problem report showed.
+        val reclaim = Diagnostics.explain(
+            android.app.ApplicationExitInfo.REASON_OTHER,
+            "[Process eclaim scene app launch] reclaim_process_start"
+        )
+        assertTrue(reclaim, reclaim.contains("reclaimed by the system"))
+        assertTrue(reclaim, reclaim.contains("not a crash"))
+        val swipe = Diagnostics.explain(
+            android.app.ApplicationExitInfo.REASON_USER_REQUESTED, "[REMOVE TASK] remove task"
+        )
+        assertTrue(swipe, swipe.contains("swiped away"))
+        val install = Diagnostics.explain(
+            android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+            "stop ai.astrid.app due to installPackageLI"
+        )
+        assertTrue(install, install.contains("replaced by an install"))
+        // A real fault still says so.
+        val crash = Diagnostics.explain(android.app.ApplicationExitInfo.REASON_CRASH, "")
+        assertTrue(crash, crash.contains("real problem"))
+        assertTrue(Diagnostics.isFault(android.app.ApplicationExitInfo.REASON_CRASH))
+        assertTrue(Diagnostics.isFault(android.app.ApplicationExitInfo.REASON_ANR))
+        assertTrue(!Diagnostics.isFault(android.app.ApplicationExitInfo.REASON_USER_REQUESTED))
+        assertTrue(!Diagnostics.isFault(android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED))
+        assertTrue(!Diagnostics.isFault(android.app.ApplicationExitInfo.REASON_OTHER))
+    }
+
+    @Test
+    fun verdictSaysNothingCrashedWhenNothingDid() {
+        val line = Diagnostics.verdict(context)
+        assertTrue("got: $line", line.startsWith("verdict: "))
+        assertTrue("got: $line", !line.contains("were faults"))
+    }
+
+    // ---- the turn heartbeat ------------------------------------------------
+
+    @Test
+    fun aTurnThatDiesLeavesAMarkerTheReportNames() {
+        Diagnostics.markTurnStart(context, "write the release notes")
+        val marker = Diagnostics.interruptedTurn(context)
+        assertTrue("marker missing", marker != null)
+        assertTrue(marker!!.contains("write the release notes"))
+        val report = Diagnostics.fullReport(context)
+        assertTrue("got: $report", report.contains("turn in flight when the process died"))
+        assertTrue("got: $report", report.contains("that turn did not finish"))
+        // Reading the report must not consume the marker.
+        assertTrue(Diagnostics.interruptedTurn(context) != null)
+        // The chat consumes it, once.
+        assertTrue(Diagnostics.takeInterruptedTurn(context) != null)
+        assertTrue(Diagnostics.takeInterruptedTurn(context) == null)
+        assertTrue(!report.contains("null"))
+    }
+
+    @Test
+    fun aTurnThatEndsLeavesNothingBehind() {
+        Diagnostics.markTurnStart(context, "a turn that finishes")
+        Diagnostics.clearTurn(context)
+        assertTrue(Diagnostics.interruptedTurn(context) == null)
+        assertTrue(!Diagnostics.fullReport(context).contains("turn in flight"))
+    }
+
     @Test
     fun copyReportPutsTheFullReportOnTheClipboard() {
         Diagnostics.writeCrashFile(context, Thread.currentThread(), RuntimeException("boom"))

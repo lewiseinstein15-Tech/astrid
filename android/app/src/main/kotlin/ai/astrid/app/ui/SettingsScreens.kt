@@ -671,8 +671,21 @@ fun AboutScreen(bridge: Bridge, onMenu: () -> Unit) {
             runCatching { ai.astrid.app.Diagnostics.lastProblem(context) }
                 .getOrDefault("diagnostics unavailable")
         }
+        // Phase 6: the headline says whether anything actually crashed, so
+        // five system reclaims do not read as five failures.
+        val verdict = remember {
+            runCatching { ai.astrid.app.Diagnostics.verdict(context) }
+                .getOrDefault("")
+        }
         var copied by remember { mutableStateOf(false) }
         Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (verdict.isNotEmpty()) {
+                KitText(
+                    verdict,
+                    TextMuted, 12, FontWeight.Medium,
+                    modifier = Modifier.testTag("about/verdict"),
+                )
+            }
             KitText(
                 problem,
                 TextPrimary, 12, FontWeight.Medium,

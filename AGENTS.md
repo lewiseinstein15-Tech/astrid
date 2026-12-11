@@ -27,6 +27,11 @@
   tool.
 - `resolve_within` strips one layer of matching quotes, because models quote
   paths the way a shell would.
+- A turn writes `diagnostics/turn-in-flight.txt` (`Diagnostics.markTurnStart`)
+  and deletes it when it ends; the marker is how the app knows the process
+  died mid-turn. `InterruptedTurnTest` composes `ChatScreen` with
+  `createComposeRule()` — `MainActivity` already called `setContent`, so the
+  android-compose rule cannot.
 - Compose tests must not wait for transient streaming states: a fake
   provider that answers in tens of milliseconds can start and finish a turn
   between two frames, so `waitUntil { tagExists("chat/live-turn") }` races the
