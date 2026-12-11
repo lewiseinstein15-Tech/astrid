@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.1 (versionCode 60100) — the smoothness pass, and the browser's foundation
+
+- **Streaming stopped being quadratic.** The answer is no longer re-parsed as
+  markdown on every delta (`MarkdownStream` reuses the blocks a blank line has
+  closed and parses only the tail); deltas are collected per envelope and
+  written once; and only the section that changed recomposes, not the whole
+  live bubble.
+- **The transcript follows the stream** and stops following when you scroll up.
+- **Narration fades in**, the thinking block follows its newest line and hugs
+  its content, and the status clock ticks without a state change.
+- **The poller idles at 180 ms** when no events arrive, 60 ms when they do.
+- **Browser sandbox P0**: `BrowserHost` seam, WebView/CDP engine, navigation and
+  irreversible-action policies, device test. No browser tool in the pipeline
+  yet — see `docs/RELEASE-0.6.1.md`.
+
 ## 0.6.0.1 (versionCode 60001) — the audit, run on the code
 
 - **The audit log is bounded.** `events` and `envelope_events` keep their
