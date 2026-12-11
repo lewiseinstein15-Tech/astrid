@@ -296,6 +296,72 @@ fun inlineMarkdown(text: String, accent: Color): AnnotatedString = buildAnnotate
     }
 }
 
+/**
+ * Parses a growing document without re-reading what it already parsed.
+ *
+ * Streaming a 3 KB answer at 60 ms cadence used to re-parse the whole text
+ * ~300 times, which is O(n^2) and shows up as jank exactly when the answer is
+ * longest. A blank line ends every block this parser produces, so the text up
+ * to the last blank line outside a code fence is final: parse that slice once,
+ * keep its blocks, and re-parse only the tail that is still growing.
+ */
+class MarkdownStream {
+    private var text = ""
+    private var stableAt = 0
+    private var stableBlocks: List<MdBlock> = emptyList()
+    private var blocks: List<MdBlock> = emptyList()
+
+    fun update(next: String): List<MdBlock> {
+        if (next == text) return blocks
+        // A rewritten text (a different message, an edit) cannot reuse a prefix.
+        if (!next.startsWith(text)) {
+            text = next
+            stableAt = 0
+            stableBlocks = emptyList()
+            return parseMarkdown(next).also { blocks = it }
+        }
+        text = next
+        val boundary = lastStableBoundary(next, stableAt)
+        if (boundary > stableAt) {
+            stableBlocks = stableBlocks + parseMarkdown(next.substring(stableAt, boundary))
+            stableAt = boundary
+        }
+        val tail = parseMarkdown(next.substring(stableAt))
+        return (if (stableBlocks.isEmpty()) tail else stableBlocks + tail).also { blocks = it }
+    }
+
+    /** True when only spaces separate [i] from the start of its line. */
+    private fun atLineStart(s: String, i: Int): Boolean {
+        var j = i - 1
+        while (j >= 0 && s[j] != '\n') {
+            if (s[j] != ' ') return false
+            j--
+        }
+        return true
+    }
+
+    /** Offset just past the last blank line at or after [from], outside a fence. */
+    private fun lastStableBoundary(s: String, from: Int): Int {
+        var found = from
+        var i = from
+        var fences = 0
+        while (i < s.length) {
+            if (i + 2 < s.length && s.startsWith("```", i) && atLineStart(s, i)) {
+                fences++
+                i += 3
+                continue
+            }
+            if (s[i] == '\n' && i + 1 < s.length && s[i + 1] == '\n' && fences % 2 == 0) {
+                var end = i + 2
+                while (end < s.length && s[end] == '\n') end++
+                found = end
+            }
+            i++
+        }
+        return found
+    }
+}
+
 /** Renders [text] as markdown. Sizes follow the transcript: body [size]sp. */
 @Composable
 fun MarkdownText(
@@ -306,6 +372,34 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(text) { parseMarkdown(text) }
+    MdBlocks(blocks, color, size, accent, modifier)
+}
+
+/**
+ * Markdown for text that is still arriving. Same blocks as [MarkdownText],
+ * but only the growing tail is parsed; the finished prefix is reused.
+ */
+@Composable
+fun StreamingMarkdownText(
+    text: String,
+    color: Color = TextPrimary,
+    size: Int = 14,
+    accent: Color = AccentOrange,
+    modifier: Modifier = Modifier,
+) {
+    val stream = remember { MarkdownStream() }
+    val blocks = remember(text) { stream.update(text) }
+    MdBlocks(blocks, color, size, accent, modifier)
+}
+
+@Composable
+private fun MdBlocks(
+    blocks: List<MdBlock>,
+    color: Color,
+    size: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
             when (block) {

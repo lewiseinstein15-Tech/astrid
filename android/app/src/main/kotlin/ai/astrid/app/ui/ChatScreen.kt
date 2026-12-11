@@ -50,8 +50,11 @@ import ai.astrid.app.R
 import ai.astrid.app.TurnService
 import java.io.File
 import java.security.MessageDigest
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
@@ -273,9 +276,13 @@ fun ChatScreen(
     LaunchedEffect(sending) {
         if (!sending) return@LaunchedEffect
         while (isActive && sending) {
+            val before = streamSeq
             drainOnce()
             stream.thoughtSeconds = ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
-            delay(60)
+            // Fast while tokens flow, slow while the model is still thinking:
+            // an idle turn used to cross the bridge 16 times a second for
+            // nothing, which costs battery and wakes the UI thread.
+            delay(if (streamSeq != before) 60 else 180)
         }
         drainOnce()
     }
@@ -329,8 +336,48 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    // Follow the newest content only while the reader is at the bottom. Once
+    // they scroll up to re-read, the transcript must not yank them back on the
+    // next token — the old code scrolled on every new message regardless.
+    var following by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            last == null || (last.index >= info.totalItemsCount - 1 &&
+                last.offset + last.size <= info.viewportEndOffset + 8)
+        }.collect { atBottom -> if (atBottom) following = true }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                val atBottom = last == null || (last.index >= info.totalItemsCount - 1 &&
+                    last.offset + last.size <= info.viewportEndOffset + 8)
+                following = atBottom
+            }
+        }
+    }
     LaunchedEffect(messages.size, imeBottom) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty() && following) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+    // The live bubble is the last item and grows without changing the item
+    // count, so the effect above never fires for it. Track the growth of that
+    // item and scroll by exactly the new pixels: the answer stays pinned to the
+    // bottom without a jump, and only while [following] is true.
+    LaunchedEffect(listState) {
+        var lastHeight = 0
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0
+        }.collect { height ->
+            if (following && height > lastHeight && height != 0) {
+                listState.scrollBy((height - lastHeight).toFloat())
+            }
+            lastHeight = height
+        }
     }
 
     fun takePhoto() {
@@ -425,7 +472,11 @@ fun ChatScreen(
                     }
                 }
             }
-            items(messages + listOfNotNull(pendingUser), key = { it.id }) { msg ->
+            items(
+                messages + listOfNotNull(pendingUser),
+                key = { it.id },
+                contentType = { "message" },
+            ) { msg ->
                 MessageRow(msg, trace = traces[msg.id])
             }
             if (sending) {
@@ -454,10 +505,7 @@ fun ChatScreen(
 
         // 0.1.6.2 STEP 3: the status line — current state, rung, seconds,
         // approval waits. A turn NEVER waits invisibly.
-        val status = statusText(
-            stream,
-            ((System.currentTimeMillis() - turnStartedAtMs) / 1000).toInt()
-        )
+        val status = statusText(stream, stream.thoughtSeconds)
         if (sending && status != null) {
             Row(
                 Modifier

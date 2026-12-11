@@ -1,5 +1,10 @@
 package ai.astrid.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,12 +15,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -154,15 +162,20 @@ fun foldStreamEnvelope(envelope: String, state: TurnStreamState, seq: Long): Lon
     val root = JSONObject(envelope)
     val events = root.optJSONArray("events") ?: return seq
     val cursor = root.optLong("next", seq)
+    // One envelope can carry dozens of deltas. Appending to the state per
+    // delta is O(n^2) in the answer length and wakes the UI once per token;
+    // collecting them here makes it one append and one recomposition.
+    val reasoning = StringBuilder()
+    val answer = StringBuilder()
     for (i in 0 until events.length()) {
         val ev = JSONObject(events.getString(i))
         when (ev.optString("type")) {
             "reasoning.delta" -> {
-                state.reasoning += ev.optString("text")
+                reasoning.append(ev.optString("text"))
                 state.thinkingLive = true
             }
             "answer.delta" -> {
-                state.answer += ev.optString("text")
+                answer.append(ev.optString("text"))
                 state.thinkingLive = false
                 // The answer is the last plan step: it starts when text starts.
                 if (state.todos.none { it.label == ANSWER_STEP }) {
@@ -215,6 +228,8 @@ fun foldStreamEnvelope(envelope: String, state: TurnStreamState, seq: Long): Lon
             }
         }
     }
+    if (reasoning.isNotEmpty()) state.reasoning = state.reasoning + reasoning
+    if (answer.isNotEmpty()) state.answer = state.answer + answer
     return cursor
 }
 
@@ -258,9 +273,21 @@ fun statusText(state: TurnStreamState, elapsedSeconds: Int): String? {
     return "working · $elapsedSeconds s$rung"
 }
 
-/** The live turn: PLAN (ticking), narration, tools, thinking, answer. */
+/**
+ * The live turn: PLAN (ticking), narration, tools, thinking, answer.
+ *
+ * Every section reads its own slice of [state] inside its own composable, and
+ * this bubble only reads the booleans that decide whether a section exists.
+ * A token landing in the answer therefore recomposes the answer, not the plan,
+ * the narration and the tool cards above it — with a 60 ms cadence that is the
+ * difference between one dirty node and the whole bubble.
+ */
 @Composable
 fun LiveTurnBubble(state: TurnStreamState) {
+    val hasPlan by remember(state) { derivedStateOf { state.todos.isNotEmpty() } }
+    val hasNarration by remember(state) { derivedStateOf { state.narration.isNotEmpty() } }
+    val hasTools by remember(state) { derivedStateOf { state.toolCards.isNotEmpty() } }
+    val hasAnswer by remember(state) { derivedStateOf { state.answer.isNotEmpty() } }
     Column(
         Modifier
             .fillMaxWidth()
@@ -270,27 +297,55 @@ fun LiveTurnBubble(state: TurnStreamState) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (state.todos.isNotEmpty()) {
-            TurnPlan(
-                goal = state.goal,
-                todos = state.todos,
-                live = !state.turnDone,
-                seconds = ((System.currentTimeMillis() - state.startedAtMs) / 1000).toInt(),
-            )
-        }
+        if (hasPlan) PlanSection(state)
+        if (hasNarration) NarrationSection(state)
+        if (hasTools) ToolSection(state)
+        ThinkingBlock(state)
+        if (hasAnswer) AnswerSection(state)
+    }
+}
+
+@Composable
+private fun PlanSection(state: TurnStreamState) {
+    TurnPlan(
+        goal = state.goal,
+        todos = state.todos,
+        live = !state.turnDone,
+        seconds = state.thoughtSeconds,
+    )
+}
+
+@Composable
+private fun NarrationSection(state: TurnStreamState) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         state.narration.forEach { line ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(AccentOrange)
-                Spacer(Modifier.width(6.dp))
-                KitText(line, TextMuted, 12, FontWeight.Medium)
+            // Each line fades in as it lands; a line that is already on screen
+            // keeps its own instance, so the older ones never re-animate.
+            val fresh = remember { MutableTransitionState(false).apply { targetState = true } }
+            AnimatedVisibility(
+                visibleState = fresh,
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Dot(AccentOrange)
+                    Spacer(Modifier.width(6.dp))
+                    KitText(line, TextMuted, 12, FontWeight.Medium)
+                }
             }
         }
-        state.toolCards.forEach { card -> ToolCardRow(card) }
-        ThinkingBlock(state)
-        if (state.answer.isNotEmpty()) {
-            MarkdownText(state.answer, size = 15)
-        }
     }
+}
+
+@Composable
+private fun ToolSection(state: TurnStreamState) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.toolCards.forEach { card -> ToolCardRow(card) }
+    }
+}
+
+@Composable
+private fun AnswerSection(state: TurnStreamState) {
+    StreamingMarkdownText(state.answer, size = 15)
 }
 
 /**
@@ -464,11 +519,19 @@ private fun ThinkingBlock(state: TurnStreamState) {
         }
         if (open && state.reasoning.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
+            val scroll = rememberScrollState()
+            // The newest thought is the one that matters; a fixed 110 dp window
+            // that never follows leaves the user reading the oldest line.
+            LaunchedEffect(state.reasoning) {
+                scroll.animateScrollTo(scroll.maxValue)
+            }
+            // Grow with the thought up to a ceiling: a fixed 110 dp box left a
+            // brown hole under three short lines.
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .height(110.dp)
-                    .verticalScroll(rememberScrollState())
+                    .heightIn(max = 132.dp)
+                    .verticalScroll(scroll)
             ) {
                 KitText(state.reasoning, TextMuted, 12, FontWeight.Normal)
             }
