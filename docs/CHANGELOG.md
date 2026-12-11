@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0 (versionCode 60000) — the GitHub write path, run for real
+
+- **Five pull request tools.** `github_pr_view`, `github_pr_files`,
+  `github_pr_review`, `github_pr_update`, `github_pr_merge`. Reads are
+  External; the three writes are Write, so the approval gate asks every time.
+  A review event is limited to APPROVE / REQUEST_CHANGES / COMMENT and a
+  non-approval review needs a body. A merge GitHub declines is reported as
+  "was not merged: <its message>", not as success. The registry is 28 builtins.
+- **The loop ran against api.github.com.** `live_pr_loop_works_end_to_end`
+  (ignored by default) created branches, wrote a file, opened a PR, read it,
+  listed its files, reviewed it, edited it and merged it in 11 s, then deleted
+  both branches. The default branch was never touched.
+- **Two flakes fixed.** The session fake stopped reading at the headers and
+  replayed phase 1 whenever TCP split the body off; it now reads the declared
+  body. The dream dedupe test now pins the planted page one second later
+  instead of relying on a second-precision tie-break.
+- **Retry on the interrupted-turn banner** — the request the dead turn was
+  running is offered back, explicitly, beside Dismiss.
+- **CI** — `.github/workflows/ci.yml` runs both suites on every push and PR.
+
 ## 0.5.0 (versionCode 50000) — the field report, answered
 
 - **The problem report says whether anything crashed.** Every exit line
