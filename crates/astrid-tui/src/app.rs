@@ -2,7 +2,7 @@
 //! a capability rail (providers / tools by category / MCP / plugins), live
 //! approval flow, and an input loop. One hue per role — see `theme.rs`.
 
-use crate::bridge::ApprovalBridge;
+use crate::ApprovalBridge;
 use crate::theme::{self, Palette};
 use astrid_core::{Event, NarrationKind, TurnOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -90,7 +90,10 @@
 
 ### Cutting a release (do not skip step 2)
 
-1. `echo <version> > VERSION`
+1. `echo <version> > VERSION` — the format is **`major.minor.phase[.fix]`**, so
+   a fix release of 0.6.0 is `0.6.0.1` (code 60001), NOT `0.6.1`: that means
+   "phase 1 of minor 6" and burns the next feature phase. `0.6.1` would have
+   shipped code 60100.
 2. **Rebuild both cores** — `cargo build --release -p astrid-ffi` (host, for the
    JVM tests) and the arm64 cross-build above; copy into
    `android/app/src/main/jniLibs/arm64-v8a/` and
@@ -126,6 +129,15 @@ Without the linker variable rustc falls back to the host `ld` and fails with
   C++ toolchain). Catalog + ChatML prompts + streaming decode.
 - `crates/astrid-ffi` — UniFFI `Bridge` consumed by Android.
 - `android/` — Jetpack Compose app.
+
+**The mobile core must not depend on the TUI.** `astrid-ffi` depends on the
+`astrid` library with `default-features = false`, and the TUI is the `tui`
+feature (on by default, required by the `astrid` binary). Shared plumbing goes
+in `astrid-core` — `ApprovalBridge` moved there from `astrid-tui` for exactly
+this reason. Adding `astrid-tui` back to `astrid-ffi`, or using a TUI type from
+the session's library path, re-links ratatui + crossterm into every Android
+build. Check with `cargo tree -p astrid-ffi | grep -E 'ratatui|crossterm'`
+(expect no output).
 
 ## Conventions and invariants
 
@@ -230,3 +242,19 @@ Without the linker variable rustc falls back to the host `ld` and fails with
   Candle adds ~3 min to a cold build; the first turn loads the weights.
 - FFI UI getters read caches, never the core mutex. Anything that can block
   (core attach, `setProvider`, `resolveShell`) runs off the Android main thread.
+
+## Security checks
+
+- **`cargo audit` is a CI gate** (`ci.yml`, job `audit`). Run it before a
+  release; it fails on a vulnerability, not on an unmaintained crate. A
+  prebuilt binary works when `cargo install` is too slow:
+  `curl -sSL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz | tar xz`.
+  Old cargo-audit binaries (0.21.x) choke on CVSS 4.0 advisories — use 0.23+.
+- **The database holds secrets in plaintext** (provider keys, the LLM session
+  key, in the `kv` table at `filesDir/astrid.db`). That is why the app sets
+  `allowBackup="false"` and excludes every domain in
+  `res/xml/data_extraction_rules.xml`. Do not re-enable cloud backup without
+  moving secrets to the Keystore first; `BackupPolicyTest` guards both halves.
+- The audit log is bounded (`EVENT_CAP` / `ENVELOPE_CAP`, `PRUNE_EVERY` in
+  `crates/astrid-ffi/src/store.rs`). Keep a prune path in any new table that
+  grows with turns.

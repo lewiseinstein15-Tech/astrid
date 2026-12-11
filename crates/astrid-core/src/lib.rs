@@ -3,6 +3,7 @@
 //! Nothing in this crate depends on another Astrid crate. It defines events,
 //! receipts, config, the kernel intent gate, and the hook contract.
 
+pub mod approvals;
 pub mod config;
 pub mod envelope;
 pub mod error;

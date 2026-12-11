@@ -21,7 +21,7 @@
 
 use astrid_core::envelope::{redact_payload, RadarEnvelope};
 use astrid_core::registry::CapabilityEntry;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 use uniffi::Record;
 
@@ -134,9 +134,25 @@ pub struct CapabilityRecord {
 /// task and the WorkManager worker write from theirs.
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Rows written since the last prune check.
+    writes: AtomicU32,
+    event_cap: i64,
+    envelope_cap: i64,
+    prune_every: u32,
 }
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+
+/// Audit rows kept. A streamed turn writes one row per event — a 2k-token
+/// answer is roughly 2k rows — so an unbounded log is a phone quietly filling
+/// up. 20 000 rows is about ten turns of full detail.
+pub const EVENT_CAP: i64 = 20_000;
+pub const ENVELOPE_CAP: i64 = 20_000;
+/// Pruning costs a delete and a scan for the cut row; doing it on every append
+/// would put that in the turn's write path. Once every few thousand is enough
+/// to keep the table at the cap.
+const PRUNE_EVERY: u32 = 2_048;
 
 const CONNECTOR_SEED: &[(&str, &str, &str)] = &[
     ("whatsapp", "WhatsApp", "Messages"),
@@ -146,6 +162,17 @@ const CONNECTOR_SEED: &[(&str, &str, &str)] = &[
 
 impl Store {
     pub fn open(path: &str) -> rusqlite::Result<Self> {
+        Self::open_with_caps(path, EVENT_CAP, ENVELOPE_CAP, PRUNE_EVERY)
+    }
+
+    /// Same as [`Store::open`] with the retention policy supplied, so a test
+    /// can prove the pruning without writing twenty thousand rows.
+    pub fn open_with_caps(
+        path: &str,
+        event_cap: i64,
+        envelope_cap: i64,
+        prune_every: u32,
+    ) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(
             r#"
@@ -254,9 +281,58 @@ impl Store {
                 params![id, label, subtitle],
             )?;
         }
+        // Prune at every open: the log is bounded even for a user who never
+        // runs long enough to hit PRUNE_EVERY, and the checkpoint gives the
+        // space back to the filesystem rather than leaving it in the WAL.
+        Self::prune(&conn, "events", event_cap)?;
+        Self::prune(&conn, "envelope_events", envelope_cap)?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Store {
             conn: Mutex::new(conn),
+            writes: AtomicU32::new(0),
+            event_cap,
+            envelope_cap,
+            prune_every,
         })
+    }
+
+    /// Delete everything older than the `cap`-th newest row. The id is the
+    /// sequence, so "newest" is unambiguous; replay asks for `id > since`, so
+    /// a client holding a cursor below the floor simply resumes at the floor.
+    fn prune(conn: &Connection, table: &str, cap: i64) -> rusqlite::Result<usize> {
+        let cut: Option<i64> = conn
+            .query_row(
+                &format!("SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?1"),
+                params![cap.max(1) - 1],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match cut {
+            Some(cut) => conn.execute(&format!("DELETE FROM {table} WHERE id < ?1"), params![cut]),
+            None => Ok(0),
+        }
+    }
+
+    /// Count the audit rows written so far (the whole table, not a window).
+    pub fn event_count(&self) -> rusqlite::Result<u64> {
+        let conn = self.lock();
+        conn.query_row("SELECT COUNT(*) FROM events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|n| n as u64)
+    }
+
+    fn note_write(&self) {
+        if self.prune_every == 0 {
+            return;
+        }
+        let n = self.writes.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % self.prune_every != 0 {
+            return;
+        }
+        let conn = self.lock();
+        let _ = Self::prune(&conn, "events", self.event_cap);
+        let _ = Self::prune(&conn, "envelope_events", self.envelope_cap);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -272,8 +348,11 @@ impl Store {
             "INSERT INTO events (kind, text, created_at) VALUES (?1, ?2, ?3)",
             params![kind, text, created as i64],
         )?;
+        let id = conn.last_insert_rowid() as u64;
+        drop(conn);
+        self.note_write();
         Ok(EventRecord {
-            id: conn.last_insert_rowid() as u64,
+            id,
             kind: kind.to_string(),
             text: text.to_string(),
             created_at: created,
@@ -704,7 +783,10 @@ impl Store {
                 env.terminal as i64,
             ],
         )?;
-        Ok(conn.last_insert_rowid() as u64)
+        let id = conn.last_insert_rowid() as u64;
+        drop(conn);
+        self.note_write();
+        Ok(id)
     }
 
     /// Replay every envelope after `since` (inclusive-exclusive, sequence

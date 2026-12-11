@@ -1,14 +1,18 @@
-//! Approval bridge: the TUI answers approval requests raised by the session's
-//! `ApprovalSink` implementation. Exactly one approval may be pending; a
-//! second request while one is pending is denied by the sink (never queued
-//! silently).
+//! Approval bridge: a front end answers approval requests raised by the
+//! session's `ApprovalSink` implementation. Exactly one approval may be
+//! pending; a second request while one is pending is denied by the sink
+//! (never queued silently).
+//!
+//! This lives in the core rather than the TUI because the phone needs it too:
+//! the Android bridge answers the same approvals from a sheet. Keeping it here
+//! is what lets the mobile build leave ratatui behind.
 
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
-/// One waiting approval: the responder plus what the popup must show. The
+/// One waiting approval: the responder plus what the front end must show. The
 /// kind + details ride ON the bridge (not on the audit stream) so the UI can
-/// derive the popup while the turn loop holds the core mutex.
+/// derive the prompt while the turn loop holds the core mutex.
 pub struct PendingApproval {
     tx: oneshot::Sender<bool>,
     kind: String,

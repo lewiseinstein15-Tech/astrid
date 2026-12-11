@@ -504,7 +504,7 @@ pub struct Bridge {
     /// and answers must work WHILE the turn loop holds the core mutex (it
     /// holds it for the whole turn, approval waits included — a locking read
     /// would never see the pending request and the popup would never show).
-    approvals: Mutex<Option<Arc<astrid_tui::ApprovalBridge>>>,
+    approvals: Mutex<Option<Arc<astrid_core::approvals::ApprovalBridge>>>,
     /// Cached sandbox folder (Build 2): the approval popup's 400 ms poll
     /// calls sandbox_dir() DURING a turn — with_core_ref would park on the
     /// core mutex the turn holds until the turn ends, but the turn waits
@@ -3289,6 +3289,80 @@ mod tests {
             rows.iter().any(|r| r.kind == "turn.completed"),
             "turn.completed must be drained into the audit log immediately"
         );
+    }
+
+    /// A streamed turn writes one audit row per event, so the log has to be
+    /// bounded or the phone fills up. The cap keeps the newest rows; the id is
+    /// the sequence, so "newest" is exact.
+    #[test]
+    fn the_audit_log_is_bounded_and_keeps_the_newest_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a.db").to_string_lossy().into_owned();
+        let s = crate::store::Store::open_with_caps(&path, 10, 10, 5).expect("store");
+        for i in 0..20 {
+            s.append("test.row", &format!("row {i}")).expect("append");
+        }
+        assert_eq!(s.event_count().expect("count"), 10, "the cap holds");
+        let rows = s.recent(50).expect("rows");
+        assert!(
+            rows.iter().any(|r| r.text == "row 19"),
+            "the newest row survives: {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r.text == "row 9"),
+            "the oldest rows are the ones pruned: {rows:?}"
+        );
+    }
+
+    /// A log that grew while pruning was off (an older build, a long turn)
+    /// is trimmed on the next open, before anything reads it.
+    #[test]
+    fn opening_prunes_a_log_that_outgrew_its_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a.db").to_string_lossy().into_owned();
+        {
+            let s = crate::store::Store::open_with_caps(&path, 10, 10, 0).expect("store");
+            for i in 0..50 {
+                s.append("test.row", &format!("row {i}")).expect("append");
+            }
+            assert_eq!(s.event_count().expect("count"), 50, "no pruning in-process");
+        }
+        let s = crate::store::Store::open_with_caps(&path, 10, 10, 5).expect("reopen");
+        assert_eq!(s.event_count().expect("count"), 10, "open prunes");
+    }
+
+    /// The envelope log carries the same rows plus a payload, so it is the
+    /// table that actually costs disk. Same cap, same code path.
+    #[test]
+    fn the_envelope_log_is_bounded_too() {
+        use astrid_core::envelope::RadarEnvelope;
+        let envelope = |i: usize| -> RadarEnvelope {
+            serde_json::from_value(serde_json::json!({
+                "event_id": format!("ev-{i}"),
+                "sequence": 0,
+                "run_id": "run-test",
+                "task_id": null,
+                "agent_id": null,
+                "parent_agent_id": null,
+                "step_id": null,
+                "timestamp": "2026-01-01T00:00:00Z",
+                "provider": null,
+                "model": null,
+                "event_type": "test",
+                "channel": "status",
+                "visibility": "user_visible",
+                "payload": {},
+                "terminal": false
+            }))
+            .expect("envelope")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a.db").to_string_lossy().into_owned();
+        let s = crate::store::Store::open_with_caps(&path, 10, 10, 5).expect("store");
+        for i in 0..20 {
+            s.append_envelope(&envelope(i)).expect("append");
+        }
+        assert_eq!(s.envelope_count().expect("count"), 10, "the cap holds");
     }
 
     /// Build 1: append_event writes the audit row AND a radar-Q envelope

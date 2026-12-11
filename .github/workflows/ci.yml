@@ -30,6 +30,19 @@ jobs:
       # and would make CI flaky for reasons that have nothing to do with a diff.
       - run: cargo test --workspace -- --skip send_with_files_ingests_links_and_dedupes
 
+  audit:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on a known vulnerability, not on an unmaintained crate: chrono
+      # and paste have no fixed upgrade and are reviewed by hand instead.
+      - run: cargo audit
+
   android:
     name: Android unit tests
     runs-on: ubuntu-latest

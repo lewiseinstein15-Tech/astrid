@@ -84,3 +84,47 @@ Rules used:
 42. **The write path ran against api.github.com** — not a fake: `live_pr_loop_works_end_to_end` created two branches, wrote a file, opened a PR, read it back, listed its files, submitted a review, edited the body, merged into a throwaway base branch and deleted both branches. The default branch was never touched. Result: 1 passed in 11.21s; residue is one closed PR (#1).
 43. **CI** — `.github/workflows/ci.yml`: the Rust workspace and the Android unit tests on every push and PR, with the host core built for Robolectric because the `.so` files are build outputs and not in git. The one test that fetches a live URL is skipped by name so a network hiccup never reads as a broken diff.
 44. **The dead turn can be retried** — `Diagnostics.interruptedRequest` returns the request the marker recorded; the chat banner offers Retry (explicit consent — the turn may have had side effects) beside Dismiss. TESTED: `theDeadTurnsRequestComesBackSoItCanBeRetried`, `InterruptedTurnTest` asserts both buttons.
+
+## v0.6.0.1 — the audit, run on the code
+
+45. **The audit log is bounded** — `crates/astrid-ffi/src/store.rs`: `events`
+    and `envelope_events` are pruned to `EVENT_CAP` / `ENVELOPE_CAP` rows
+    (20 000 each) at open and then every `PRUNE_EVERY` (2 048) writes, on the
+    same connection; the open also runs `wal_checkpoint(TRUNCATE)` so the space
+    returns to the filesystem instead of sitting in the WAL. A phone that runs for a year keeps the newest rows and a database
+    that stays small, instead of growing by a few MB a month forever. TESTED:
+    `the_audit_log_is_bounded_and_keeps_the_newest_rows` (writes past both caps,
+    then asserts the count and that the newest row survived).
+46. **The database is not backed up to the cloud** — `AndroidManifest.xml`
+    `android:allowBackup="false"` plus `res/xml/data_extraction_rules.xml`
+    (Android 12+: every domain excluded from `cloud-backup`) and
+    `res/xml/backup_rules.xml` (Android 11-). Device-to-device transfer is
+    still allowed, because moving your data to your own new phone is the point
+    of a transfer. The reason is concrete, not theoretical: provider keys and
+    the LLM session key are stored in plaintext in the SQLite `kv` table, which
+    lives in `filesDir` — with Android's default that whole file goes to the
+    user's Google Drive. TESTED: `BackupPolicyTest` 5 — `cloudBackupIsOff`,
+    `theMergedManifestDeclaresThePolicy` (the merged manifest, since
+    `ApplicationInfo` does not expose the attribute),
+    `theRulesAndroid12UsesExcludeEveryDomainFromTheCloud`,
+    `theLegacyRulesSayTheSameThing`, and `theProviderKeyReallyIsInTheDatabaseFile`
+    (a canary: it fails the day secrets move out of the plaintext database,
+    which is the day the exclusion stops being load-bearing).
+47. **No known vulnerability in the dependency tree** — `cargo audit` found
+    four (serde_json 1.0.154 ×3 — stack overflow on untrusted `Value`, RawValue
+    validation skip, non-UTF-8 error message; url 2.5.8 — stack overflow in
+    `Url::origin()` on nested `blob:` URLs). The lockfile now pins serde_json
+    1.0.157 and url 2.5.9 (plus serde 1.0.230 and pin-project-lite 0.2.19 to
+    leave the yanked 1.0.229/0.2.17). The parse-from-untrusted-input advisory is
+    the one that mattered: every provider response and every tool argument goes
+    through serde_json. `cargo audit` now runs in CI (`.github/workflows/ci.yml`,
+    job `audit`) so the next one is caught on the push that introduces it.
+48. **The mobile core no longer depends on a terminal UI** — `ApprovalBridge`
+    moved from `astrid-tui` to `astrid-core::approvals` (it is 90 lines of
+    tokio, no ratatui), `astrid-tui` re-exports it, and `astrid-ffi` now depends
+    on `astrid` with `default-features = false`. The TUI is a feature
+    (`tui`, on by default) and the `astrid` binary requires it. Effect: ratatui,
+    crossterm and lru (the two lru unsoundness advisories) leave the mobile
+    dependency graph; the shipped `.so` was already dead-code-stripped, so the
+    size change is 12 KB, but the mobile build no longer compiles ~20 desktop
+    crates and the desktop UI can no longer break the phone build.

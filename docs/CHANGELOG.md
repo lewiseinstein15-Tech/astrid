@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0.1 (versionCode 60001) — the audit, run on the code
+
+- **The audit log is bounded.** `events` and `envelope_events` keep their
+  newest `EVENT_CAP` / `ENVELOPE_CAP` rows, pruned on the same connection every
+  `PRUNE_EVERY` writes. A phone that runs for a year no longer grows its
+  database without limit.
+- **The database is not backed up to the cloud.** `allowBackup="false"` plus
+  data-extraction rules that exclude every domain from `cloud-backup`
+  (device-to-device transfer is kept). Provider keys are stored in plaintext
+  in the SQLite `kv` table — with Android's default, that file was going to
+  Google Drive.
+- **Four known vulnerabilities removed.** serde_json 1.0.154 → 1.0.157 (stack
+  overflow parsing untrusted JSON — every provider response and tool argument
+  goes through it), url 2.5.8 → 2.5.9, and the yanked serde 1.0.229 /
+  pin-project-lite 0.2.17 are gone. `cargo audit` now runs in CI.
+- **The mobile core stopped depending on a terminal UI.** `ApprovalBridge`
+  lives in `astrid-core` now; the TUI is an optional feature of the `astrid`
+  crate and `astrid-ffi` builds it with `default-features = false`. ratatui,
+  crossterm and lru (two unsoundness advisories) leave the phone's dependency
+  graph.
+- **Tests: 292 Rust, 167 Kotlin, 0 failures.**
+
 ## 0.6.0 (versionCode 60000) — the GitHub write path, run for real
 
 - **Five pull request tools.** `github_pr_view`, `github_pr_files`,

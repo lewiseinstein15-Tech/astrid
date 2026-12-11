@@ -15,7 +15,7 @@ use astrid_providers::{
     RungProtocol, StreamItem, ToolCall, ToolSpec,
 };
 use astrid_tools::{ApprovalSink, DelegateSink, PluginTool, Tool, ToolCtx, ToolOutput, ToolRegistry};
-use astrid_tui::ApprovalBridge;
+use astrid_core::approvals::ApprovalBridge;
 use astrid_workforce::{Roster, SkillIndex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, Weak};
@@ -79,7 +79,7 @@ pub struct Session {
     /// Plugin manifests that failed to load — visible, never silent.
     pub plugin_problems: Vec<String>,
     /// Live approval bridge (TUI mode answers y/n; headless modes ignore it).
-    pub approval_bridge: Arc<astrid_tui::ApprovalBridge>,
+    pub approval_bridge: Arc<ApprovalBridge>,
     events: mpsc::Sender<Event>,
     /// 0.1.6.2: the pump's broadcast sender — surfaces subscribe for their
     /// own live cursor (tokio 1.54 Receivers are not Clone; subscribe() is
@@ -218,7 +218,7 @@ impl Session {
         };
         let (pump, rx) = EventPump::start(data_dir.join("events.jsonl"), session_started);
 
-        let bridge = astrid_tui::ApprovalBridge::new();
+        let bridge = ApprovalBridge::new();
         let session = Arc::new(Self {
             cfg: cfg.clone(),
             session_id: session_id.clone(),

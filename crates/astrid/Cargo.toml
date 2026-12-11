@@ -10,6 +10,14 @@ default-run = "astrid"
 [[bin]]
 name = "astrid"
 path = "src/main.rs"
+# The terminal UI is a front end, not part of the core: the Android build
+# depends on this crate's library with `default-features = false` and must not
+# link ratatui/crossterm.
+required-features = ["tui"]
+
+[features]
+default = ["tui"]
+tui = ["dep:astrid-tui", "dep:crossterm"]
 
 [dependencies]
 astrid-local-llm = { workspace = true }
@@ -18,7 +26,7 @@ astrid-memory = { workspace = true }
 astrid-workforce = { workspace = true }
 astrid-providers = { workspace = true }
 astrid-tools = { workspace = true }
-astrid-tui = { workspace = true }
+astrid-tui = { workspace = true, optional = true }
 astrid-mcp = { workspace = true }
 astrid-openhands = { workspace = true }
 tokio = { workspace = true }
@@ -27,7 +35,7 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-crossterm = { workspace = true }
+crossterm = { workspace = true, optional = true }
 clap = { version = "4", features = ["derive"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
