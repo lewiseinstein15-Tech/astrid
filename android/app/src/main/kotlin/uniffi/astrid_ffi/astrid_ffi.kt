@@ -650,6 +650,52 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`url`: RustBuffer.ByValue,`waitMs`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`script`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`x`: Double,`y`: Double,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "open", "evaluate", "click", "screenshot", "probe")
+internal open class UniffiVTableCallbackInterfaceBrowserHostCallback(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `open`: UniffiCallbackInterfaceBrowserHostCallbackMethod0? = null,
+    @JvmField internal var `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
+    @JvmField internal var `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
+    @JvmField internal var `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
+    @JvmField internal var `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `open`: UniffiCallbackInterfaceBrowserHostCallbackMethod0? = null,
+        `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
+        `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
+        `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
+        `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
+    ): UniffiVTableCallbackInterfaceBrowserHostCallback(`uniffiFree`,`uniffiClone`,`open`,`evaluate`,`click`,`screenshot`,`probe`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceBrowserHostCallback) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `open` = other.`open`
+        `evaluate` = other.`evaluate`
+        `click` = other.`click`
+        `screenshot` = other.`screenshot`
+        `probe` = other.`probe`
+    }
+
+}
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
@@ -689,7 +735,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_approval_request(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_attach_browser_host(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_backend_info(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_attached(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_click(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_evaluate(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_open(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_probe(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_screenshot(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_capabilities(
     ): Int
@@ -809,6 +869,16 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_with_store(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_open(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_evaluate(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_click(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_screenshot(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_probe(
+    ): Int
     external fun ffi_astrid_ffi_uniffi_contract_version(
     ): Int
 
@@ -825,6 +895,7 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "astrid_ffi"))
+        uniffiCallbackInterfaceBrowserHostCallback.register(this)
         
     }
 
@@ -855,7 +926,21 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_approval_request(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_attach_browser_host(`ptr`: Long,`host`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_backend_info(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_attached(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_click(`ptr`: Long,`x`: Double,`y`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_evaluate(`ptr`: Long,`script`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_open(`ptr`: Long,`url`: RustBuffer.ByValue,`waitMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_probe(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_screenshot(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_capabilities(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -967,6 +1052,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_astrid_ffi_fn_method_bridge_warm_local_model(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_astrid_ffi_fn_init_callback_vtable_browserhostcallback(`vtable`: UniffiVTableCallbackInterfaceBrowserHostCallback,
+    ): Unit
     external fun ffi_astrid_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_astrid_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1107,7 +1194,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_approval_request() and 0xFFFF) != 50972) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_attach_browser_host() and 0xFFFF) != 31882) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_backend_info() and 0xFFFF) != 35797) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_attached() and 0xFFFF) != 18590) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_click() and 0xFFFF) != 14439) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_evaluate() and 0xFFFF) != 36421) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_open() and 0xFFFF) != 18873) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_probe() and 0xFFFF) != 49865) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_screenshot() and 0xFFFF) != 47150) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_capabilities() and 0xFFFF) != 54710) {
@@ -1287,6 +1395,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_constructor_bridge_with_store() and 0xFFFF) != 6532) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_open() and 0xFFFF) != 37579) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_evaluate() and 0xFFFF) != 20808) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_click() and 0xFFFF) != 39691) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_screenshot() and 0xFFFF) != 54730) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_probe() and 0xFFFF) != 46172) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
 }
 
 /**
@@ -1378,7 +1501,38 @@ object UniffiWithHandle
  *
  * @suppress
  * */
-object NoHandle
+object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -1516,6 +1670,29 @@ public object FfiConverterLong: FfiConverter<Long, Long> {
 /**
  * @suppress
  */
+public object FfiConverterDouble: FfiConverter<Double, Double> {
+    override fun lift(value: Double): Double {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Double {
+        return buf.getDouble()
+    }
+
+    override fun lower(value: Double): Double {
+        return value
+    }
+
+    override fun allocationSize(value: Double) = 8UL
+
+    override fun write(value: Double, buf: ByteBuffer) {
+        buf.putDouble(value)
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterBoolean: FfiConverter<Boolean, Byte> {
     override fun lift(value: Byte): Boolean {
         return value.toInt() != 0
@@ -1590,6 +1767,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         val byteBuf = toUtf8(value)
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
     }
 }
 
@@ -1718,9 +1914,50 @@ public interface BridgeInterface {
     fun `approvalRequest`(): ApprovalRequest?
     
     /**
+     * Kotlin attaches the engine once, after its WebView exists. Until then
+     * every browser call answers `browser_unavailable` — the honest state of
+     * a TUI, or of a phone whose WebView refused the debug socket.
+     */
+    fun `attachBrowserHost`(`host`: BrowserHostCallback)
+    
+    /**
      * The configured agent runtime and whether its secrets resolve.
      */
     fun `backendInfo`(): BackendInfo
+    
+    /**
+     * Whether a browser engine is attached to this bridge.
+     */
+    fun `browserAttached`(): kotlin.Boolean
+    
+    /**
+     * Click at a point in CSS pixels. The runtime paces the event and
+     * reports what actually changed.
+     */
+    fun `browserClick`(`x`: kotlin.Double, `y`: kotlin.Double): BrowserAct
+    
+    /**
+     * Run a read-only script in the isolated world (`browser_eval` is off by
+     * default in the tool surface; this is the runtime's own entry point).
+     */
+    fun `browserEvaluate`(`script`: kotlin.String): BrowserEval
+    
+    /**
+     * Open a URL and come back with the page once it settles. Policy (local
+     * files, the phone's own network) is enforced in the core, before the
+     * engine is asked.
+     */
+    fun `browserOpen`(`url`: kotlin.String, `waitMs`: kotlin.ULong): BrowserPage
+    
+    /**
+     * What this device's WebView can do, measured by the runtime.
+     */
+    fun `browserProbe`(): BrowserCapabilities
+    
+    /**
+     * Capture the visible frame as PNG.
+     */
+    fun `browserScreenshot`(): BrowserFrame
     
     /**
      * Build 1 (radar-K): the capability registry, synced from the core at
@@ -2223,6 +2460,24 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 
     
     /**
+     * Kotlin attaches the engine once, after its WebView exists. Until then
+     * every browser call answers `browser_unavailable` — the honest state of
+     * a TUI, or of a phone whose WebView refused the debug socket.
+     */override fun `attachBrowserHost`(`host`: BrowserHostCallback)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_attach_browser_host(
+        it,
+        
+        FfiConverterTypeBrowserHostCallback.lower(`host`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The configured agent runtime and whether its secrets resolve.
      */
     @Throws(BridgeException::class)override fun `backendInfo`(): BackendInfo {
@@ -2230,6 +2485,116 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCallWithError(BridgeException) { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_backend_info(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether a browser engine is attached to this bridge.
+     */override fun `browserAttached`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_attached(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Click at a point in CSS pixels. The runtime paces the event and
+     * reports what actually changed.
+     */
+    @Throws(BrowserFfiException::class)override fun `browserClick`(`x`: kotlin.Double, `y`: kotlin.Double): BrowserAct {
+            return FfiConverterTypeBrowserAct.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BrowserFfiException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_click(
+        it,
+        
+        FfiConverterDouble.lower(`x`),
+        FfiConverterDouble.lower(`y`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Run a read-only script in the isolated world (`browser_eval` is off by
+     * default in the tool surface; this is the runtime's own entry point).
+     */
+    @Throws(BrowserFfiException::class)override fun `browserEvaluate`(`script`: kotlin.String): BrowserEval {
+            return FfiConverterTypeBrowserEval.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BrowserFfiException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_evaluate(
+        it,
+        
+        FfiConverterString.lower(`script`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Open a URL and come back with the page once it settles. Policy (local
+     * files, the phone's own network) is enforced in the core, before the
+     * engine is asked.
+     */
+    @Throws(BrowserFfiException::class)override fun `browserOpen`(`url`: kotlin.String, `waitMs`: kotlin.ULong): BrowserPage {
+            return FfiConverterTypeBrowserPage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BrowserFfiException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_open(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterULong.lower(`waitMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What this device's WebView can do, measured by the runtime.
+     */
+    @Throws(BrowserFfiException::class)override fun `browserProbe`(): BrowserCapabilities {
+            return FfiConverterTypeBrowserCapabilities.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BrowserFfiException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_probe(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Capture the visible frame as PNG.
+     */
+    @Throws(BrowserFfiException::class)override fun `browserScreenshot`(): BrowserFrame {
+            return FfiConverterTypeBrowserFrame.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BrowserFfiException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_screenshot(
         it,
         _status)
 }
@@ -3549,6 +3914,262 @@ public object FfiConverterTypeBackendProbe: FfiConverterRustBuffer<BackendProbe>
             FfiConverterBoolean.write(value.`reachable`, buf)
             FfiConverterString.write(value.`detail`, buf)
             FfiConverterULong.write(value.`ms`, buf)
+    }
+}
+
+
+
+data class BrowserAct (
+    var `effect`: kotlin.String
+    , 
+    var `url`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserAct: FfiConverterRustBuffer<BrowserAct> {
+    override fun read(buf: ByteBuffer): BrowserAct {
+        return BrowserAct(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BrowserAct) = (
+            FfiConverterString.allocationSize(value.`effect`) +
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`title`)
+    )
+
+    override fun write(value: BrowserAct, buf: ByteBuffer) {
+            FfiConverterString.write(value.`effect`, buf)
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`title`, buf)
+    }
+}
+
+
+
+/**
+ * What this device's WebView can do, measured. The Capabilities screen shows
+ * it; nothing in the core assumes a CDP domain exists.
+ */
+data class BrowserCapabilities (
+    var `cdp`: kotlin.Boolean
+    , 
+    var `controlPlane`: kotlin.String
+    , 
+    var `webviewVersion`: kotlin.String
+    , 
+    var `domains`: List<kotlin.String>
+    , 
+    var `notes`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserCapabilities: FfiConverterRustBuffer<BrowserCapabilities> {
+    override fun read(buf: ByteBuffer): BrowserCapabilities {
+        return BrowserCapabilities(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BrowserCapabilities) = (
+            FfiConverterBoolean.allocationSize(value.`cdp`) +
+            FfiConverterString.allocationSize(value.`controlPlane`) +
+            FfiConverterString.allocationSize(value.`webviewVersion`) +
+            FfiConverterSequenceString.allocationSize(value.`domains`) +
+            FfiConverterSequenceString.allocationSize(value.`notes`)
+    )
+
+    override fun write(value: BrowserCapabilities, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`cdp`, buf)
+            FfiConverterString.write(value.`controlPlane`, buf)
+            FfiConverterString.write(value.`webviewVersion`, buf)
+            FfiConverterSequenceString.write(value.`domains`, buf)
+            FfiConverterSequenceString.write(value.`notes`, buf)
+    }
+}
+
+
+
+data class BrowserEval (
+    var `value`: kotlin.String
+    , 
+    var `elapsedMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserEval: FfiConverterRustBuffer<BrowserEval> {
+    override fun read(buf: ByteBuffer): BrowserEval {
+        return BrowserEval(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BrowserEval) = (
+            FfiConverterString.allocationSize(value.`value`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`)
+    )
+
+    override fun write(value: BrowserEval, buf: ByteBuffer) {
+            FfiConverterString.write(value.`value`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
+    }
+}
+
+
+
+data class BrowserFrame (
+    var `png`: kotlin.ByteArray
+    , 
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserFrame: FfiConverterRustBuffer<BrowserFrame> {
+    override fun read(buf: ByteBuffer): BrowserFrame {
+        return BrowserFrame(
+            FfiConverterByteArray.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BrowserFrame) = (
+            FfiConverterByteArray.allocationSize(value.`png`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`)
+    )
+
+    override fun write(value: BrowserFrame, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`png`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+    }
+}
+
+
+
+/**
+ * A page as the model sees it. `text` is the readable body; `frame_png` is the
+ * visible frame when the runtime captured one.
+ */
+data class BrowserPage (
+    var `url`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    , 
+    var `elements`: kotlin.UInt
+    , 
+    var `framePng`: kotlin.ByteArray?
+    , 
+    /**
+     * `cdp` or `in_page`.
+     */
+    var `controlPlane`: kotlin.String
+    , 
+    var `settled`: kotlin.Boolean
+    , 
+    var `elapsedMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserPage: FfiConverterRustBuffer<BrowserPage> {
+    override fun read(buf: ByteBuffer): BrowserPage {
+        return BrowserPage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BrowserPage) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterUInt.allocationSize(value.`elements`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`framePng`) +
+            FfiConverterString.allocationSize(value.`controlPlane`) +
+            FfiConverterBoolean.allocationSize(value.`settled`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`)
+    )
+
+    override fun write(value: BrowserPage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterUInt.write(value.`elements`, buf)
+            FfiConverterOptionalByteArray.write(value.`framePng`, buf)
+            FfiConverterString.write(value.`controlPlane`, buf)
+            FfiConverterBoolean.write(value.`settled`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
     }
 }
 
@@ -4931,6 +5552,330 @@ public object FfiConverterTypeBridgeError : FfiConverterRustBuffer<BridgeExcepti
 
 
 
+
+/**
+ * The browser error, in the shape UniFFI can carry. Mirrors
+ * [`astrid_core::browser::BrowserError`] one-to-one.
+ */
+sealed class BrowserFfiException: kotlin.Exception() {
+    
+    class Unavailable(
+        
+        val `reason`: kotlin.String
+        ) : BrowserFfiException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+    class Timeout(
+        
+        val `op`: kotlin.String, 
+        
+        val `ms`: kotlin.ULong
+        ) : BrowserFfiException() {
+        override val message
+            get() = "op=${ `op` }, ms=${ `ms` }"
+    }
+    
+    class Cancelled(
+        ) : BrowserFfiException() {
+        override val message
+            get() = ""
+    }
+    
+    class Refused(
+        
+        val `reason`: kotlin.String
+        ) : BrowserFfiException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+    class Navigation(
+        
+        val `reason`: kotlin.String
+        ) : BrowserFfiException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+    class Protocol(
+        
+        val `reason`: kotlin.String
+        ) : BrowserFfiException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+
+    
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<BrowserFfiException> {
+        override fun lift(error_buf: RustBuffer.ByValue): BrowserFfiException = FfiConverterTypeBrowserFfiError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBrowserFfiError : FfiConverterRustBuffer<BrowserFfiException> {
+    override fun read(buf: ByteBuffer): BrowserFfiException {
+        
+
+        return when(buf.getInt()) {
+            1 -> BrowserFfiException.Unavailable(
+                FfiConverterString.read(buf),
+                )
+            2 -> BrowserFfiException.Timeout(
+                FfiConverterString.read(buf),
+                FfiConverterULong.read(buf),
+                )
+            3 -> BrowserFfiException.Cancelled()
+            4 -> BrowserFfiException.Refused(
+                FfiConverterString.read(buf),
+                )
+            5 -> BrowserFfiException.Navigation(
+                FfiConverterString.read(buf),
+                )
+            6 -> BrowserFfiException.Protocol(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: BrowserFfiException): ULong {
+        return when(value) {
+            is BrowserFfiException.Unavailable -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+            is BrowserFfiException.Timeout -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`op`)
+                + FfiConverterULong.allocationSize(value.`ms`)
+            )
+            is BrowserFfiException.Cancelled -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is BrowserFfiException.Refused -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+            is BrowserFfiException.Navigation -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+            is BrowserFfiException.Protocol -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: BrowserFfiException, buf: ByteBuffer) {
+        when(value) {
+            is BrowserFfiException.Unavailable -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is BrowserFfiException.Timeout -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`op`, buf)
+                FfiConverterULong.write(value.`ms`, buf)
+                Unit
+            }
+            is BrowserFfiException.Cancelled -> {
+                buf.putInt(3)
+                Unit
+            }
+            is BrowserFfiException.Refused -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is BrowserFfiException.Navigation -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is BrowserFfiException.Protocol -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+
+/**
+ * Implemented in Kotlin by `BrowserRuntime`. Every method is called from a
+ * tool worker thread and must bound itself: the runtime cancels the
+ * underlying CDP call before returning `Timeout`.
+ */
+public interface BrowserHostCallback {
+    
+    fun `open`(`session`: kotlin.String, `url`: kotlin.String, `waitMs`: kotlin.ULong): BrowserPage
+    
+    fun `evaluate`(`session`: kotlin.String, `script`: kotlin.String): BrowserEval
+    
+    fun `click`(`session`: kotlin.String, `x`: kotlin.Double, `y`: kotlin.Double): BrowserAct
+    
+    fun `screenshot`(`session`: kotlin.String): BrowserFrame
+    
+    fun `probe`(): BrowserCapabilities
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceBrowserHostCallback {
+    internal object `open`: UniffiCallbackInterfaceBrowserHostCallbackMethod0 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`url`: RustBuffer.ByValue,`waitMs`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`open`(
+                    FfiConverterString.lift(`session`),
+                    FfiConverterString.lift(`url`),
+                    FfiConverterULong.lift(`waitMs`),
+                )
+            }
+            val writeReturn = { value: BrowserPage -> uniffiOutReturn.setValue(FfiConverterTypeBrowserPage.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`script`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`evaluate`(
+                    FfiConverterString.lift(`session`),
+                    FfiConverterString.lift(`script`),
+                )
+            }
+            val writeReturn = { value: BrowserEval -> uniffiOutReturn.setValue(FfiConverterTypeBrowserEval.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`x`: Double,`y`: Double,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`click`(
+                    FfiConverterString.lift(`session`),
+                    FfiConverterDouble.lift(`x`),
+                    FfiConverterDouble.lift(`y`),
+                )
+            }
+            val writeReturn = { value: BrowserAct -> uniffiOutReturn.setValue(FfiConverterTypeBrowserAct.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`screenshot`(
+                    FfiConverterString.lift(`session`),
+                )
+            }
+            val writeReturn = { value: BrowserFrame -> uniffiOutReturn.setValue(FfiConverterTypeBrowserFrame.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`probe`(
+                )
+            }
+            val writeReturn = { value: BrowserCapabilities -> uniffiOutReturn.setValue(FfiConverterTypeBrowserCapabilities.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeBrowserHostCallback.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeBrowserHostCallback.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceBrowserHostCallback.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `open`,
+        `evaluate`,
+        `click`,
+        `screenshot`,
+        `probe`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_astrid_ffi_fn_init_callback_vtable_browserhostcallback(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeBrowserHostCallback: FfiConverterCallbackInterface<BrowserHostCallback>()
+
+
+
+
 /**
  * @suppress
  */
@@ -4988,6 +5933,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteArray?> {
+    override fun read(buf: ByteBuffer): kotlin.ByteArray? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterByteArray.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ByteArray?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterByteArray.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ByteArray?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterByteArray.write(value, buf)
         }
     }
 }

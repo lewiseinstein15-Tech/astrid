@@ -4,6 +4,7 @@
 //! receipts, config, the kernel intent gate, and the hook contract.
 
 pub mod approvals;
+pub mod browser;
 pub mod config;
 pub mod envelope;
 pub mod error;

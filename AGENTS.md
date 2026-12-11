@@ -86,6 +86,21 @@
   build bakes in `VERSION` via `build.rs` — bump the file, rebuild, then
   `assembleDebug`, or the Chat card and the APK disagree.
 - `cargo fmt` and `cargo clippy` components are not installed; do not assume them.
+- Browser sandbox (docs/browser-sandbox/ARCHITECTURE.md, §12 for status):
+  `astrid_core::browser::BrowserHost` is the seam; Kotlin implements it as the
+  UniFFI callback `BrowserHostCallback` in
+  `android/app/src/main/kotlin/ai/astrid/app/browser/`. Regenerating the
+  bindings is now mandatory after touching `crates/astrid-ffi/src/browser.rs`
+  (the callback interface changes the generated Kotlin). Generate from the
+  **debug** `.so` (`target/debug/libastrid_ffi.so`) — it carries the UniFFI
+  metadata and skips the release build. The engine is exercised without a
+  device by `FakeDevtools` (a loopback DevTools server) in
+  `app/src/test/kotlin/.../browser/`; the only device-only part is the WebView
+  itself (`WebViewHost`) and `BrowserEngineDeviceTest`.
+- P0 runs the WebView in the app process on purpose: the devtools socket is
+  per-process and the callback lives in the main process. Do not "fix" this by
+  moving the runtime to `:browser` before P5 — a cross-process runtime needs a
+  Binder transport that does not exist yet, and the trait would not change.
 
 
 ### Cutting a release (do not skip step 2)

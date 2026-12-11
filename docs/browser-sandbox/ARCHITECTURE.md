@@ -1,8 +1,9 @@
 # Astrid Browser Sandbox — architecture (for approval)
 
-Status: **proposal**. Nothing here is built yet. §1 is what Mika actually does
-(read from its source, not its README). §2 is the design. §11 is the list of
-decisions I need from you.
+Status: **approved, P0 built.** §1 is what Mika actually does (read from its
+source, not its README). §2 is the design. §11 is the decision list (approved
+as written). §12 records exactly what exists now, what deviates, and what is
+still unproven until a device runs the test.
 
 ---
 
@@ -349,13 +350,21 @@ the device test says so.
 
 ## 9. Phases and acceptance (each phase ships only with a live proof)
 
-**P0 — seam + engine proof (2–3 days).** UniFFI callback host (echo), WebView
-in a `:browser` process on a private VirtualDisplay, CDP discovery +
-`Page.navigate` + `Runtime.evaluate` (without `Runtime.enable`) +
-`Page.captureScreenshot`. *Accept:* a device test that opens a local page,
-reads the `h1`, clicks a link, captures a PNG, and returns all three through
-the trait. *Also:* measure the devtools socket's exposure and write the
-finding down.
+**P0 — seam + engine proof (2–3 days).** UniFFI callback host, WebView on a
+private VirtualDisplay, CDP discovery + `Page.navigate` + `Runtime.evaluate`
+(without `Runtime.enable`) + `Page.captureScreenshot`. *Accept:* a device test
+that opens a local page, reads the `h1`, clicks a link, captures a PNG, and
+returns all three through the trait. *Also:* measure the devtools socket's
+exposure and write the finding down.
+
+*Deviation, recorded:* P0 runs the WebView **in the app process**, not in
+`:browser`. The debug socket is per-process and the UniFFI callback lives in
+the main process; a cross-process runtime needs its own transport (Binder or
+a second socket protocol) before there is anything to put behind it. Building
+that transport before the engine is proven would be backwards. Process
+isolation moves to **P5**, where sessions, jars and purge already need the
+split, and it lands as `browser_open(session=…)` spawning a process per extra
+session — the trait does not change.
 
 **P1 — skeleton through the pipeline.** `browser_open/observe/read/act/close`
 with real risk classes, receipts, envelopes, store tables, mirror stream.
@@ -422,3 +431,70 @@ Total: 6–8 weeks of focused work; P0–P2 are the load-bearing 40 %.
 
 If you approve, P0 is the first commit: the trait, the echo host, the
 VirtualDisplay + CDP driver, and a device test that proves all three.
+
+---
+
+## 12. P0 — what exists now
+
+Everything below is in `main`. Nothing is claimed that a test does not cover;
+the one thing that cannot be covered here is a real WebView, which needs a
+device.
+
+**Core (Rust).** `crates/astrid-core/src/browser.rs`: the vocabulary
+(`OpenRequest`, `PageSnapshot`, `EvalRequest/Outcome`, `ClickRequest`,
+`ActOutcome`, `Frame`, `CapabilityMatrix`, `BrowserError` with stable codes)
+and the `BrowserHost` trait — five verbs, `Send + Sync`, every call bounded.
+Two deterministic policies live there because they must not depend on the
+engine or a model:
+
+- `check_navigable` — only `http`/`https`; refuses `file:`, `content:`,
+  `javascript:`, `data:`, `intent:`, `about:`, `blob:` and the phone's own
+  network (loopback, RFC 1918, CGNAT, link-local, `.local`). This is T6.
+- `classify_irreversible(role, name)` — a click on a control whose accessible
+  name spends, sends or destroys (buy/pay/order/send/submit/delete/…) always
+  asks the user, whatever site grant exists.
+
+**Seam (Rust).** `crates/astrid-ffi/src/browser.rs`: the UniFFI callback
+interface `BrowserHostCallback` with the same five verbs, an error type that
+mirrors `BrowserError` one-to-one, and `CallbackHost` — the only adapter
+between UniFFI and the trait. Policy runs **before** the runtime is asked, so
+a refused URL never reaches the engine. `Bridge` gains
+`attach_browser_host`, `browser_attached`, `browser_probe`, `browser_open`,
+`browser_click`, `browser_screenshot`, `browser_evaluate`, and logs
+`browser.open` / `browser.click` rows to the existing store.
+
+**Engine (Kotlin).** `android/app/src/main/kotlin/ai/astrid/app/browser/`:
+
+| File | Role |
+|---|---|
+| `CdpTransport.kt` | the byte channel + read deadline seam |
+| `LocalSocketTransport.kt` | `LocalSocket("webview_devtools_remote_<pid>", ABSTRACT)` |
+| `WebSocketClient.kt` | RFC 6455 client (masked frames, ping/pong, fragments) |
+| `CdpSession.kt` | `/json/list` discovery, JSON-RPC correlation, error and timeout mapping |
+| `BrowserEngine.kt` | navigate, settle, read, click, screenshot, probe — no `Runtime.enable`, no domain enabled |
+| `WebViewHost.kt` | private `VirtualDisplay` + `Presentation`, debug socket on for the session only, `close()` disables it |
+| `BrowserRuntime.kt` | the `BrowserHostCallback` implementation, main-thread WebView creation, error mapping |
+
+**Tests.** 179 Android unit tests (12 new: protocol over a real loopback
+socket, frame codec, engine settle/click-verdict/probe logic), 36 in
+`astrid-core`, 35 in `astrid-ffi` (the adapter, the policy-before-engine
+ordering, error kinds across the seam). The device test
+`BrowserEngineDeviceTest` serves a two-page fixture on loopback, then asserts
+`probe().cdp`, the `h1` text, a PNG whose first four bytes are `\x89PNG`, and a
+click that lands on `/second` with effect `navigated`.
+
+**Unproven until a device runs it.** Whether `Presentation` is accepted on
+this ROM (the host falls back to the display's `WindowManager` and records
+which path it took in `note`), whether `Page.captureScreenshot` works when the
+fallback path is taken, and the actual capability matrix of the target
+WebView. The socket's exposure to other apps is a manual check listed under
+P7's red-team corpus; P0 only proves that *our* process can reach it and that
+closing the runtime takes it away.
+
+**Run it.**
+
+```
+cargo test -p astrid-core -p astrid-ffi
+cd android && ./gradlew :app:testDebugUnitTest
+./gradlew connectedDebugAndroidTest --tests '*BrowserEngineDeviceTest*'   # needs a device
+```

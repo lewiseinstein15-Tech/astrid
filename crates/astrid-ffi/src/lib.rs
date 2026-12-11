@@ -14,6 +14,7 @@
 //!
 //! The UI layer draws; every decision and every write lives on this side.
 
+mod browser;
 mod store;
 
 use astrid::session::{Session, TurnReport};
@@ -32,6 +33,7 @@ use std::time::{Duration, Instant};
 use store::{Store, now_ms};
 use uniffi::Record;
 
+pub use browser::{BrowserAct, BrowserCapabilities, BrowserEval, BrowserFfiError, BrowserFrame, BrowserPage};
 pub use store::{CapabilityRecord, ChatMessageRecord, ChatSessionRecord, ConnectorRecord, EventRecord, PhotoRecord, RuleRecord, TaskRecord, UploadRecord};
 
 /// Who the app is. The UI renders this on its first screen instead of
@@ -87,6 +89,21 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Io { msg } => write!(f, "io error: {msg}"),
             BridgeError::Config { msg } => write!(f, "config error: {msg}"),
         }
+    }
+}
+
+/// Non-exported helpers. Kept out of the `#[uniffi::export]` block: UniFFI
+/// generates scaffolding for every method there, and a `dyn BrowserHost` is
+/// not an FFI type.
+impl Bridge {
+    fn browser_host(&self) -> Result<Arc<dyn astrid_core::browser::BrowserHost>, BrowserFfiError> {
+        self.browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BrowserFfiError::Unavailable {
+                reason: "no browser runtime is attached to this bridge".into(),
+            })
     }
 }
 
@@ -505,6 +522,11 @@ pub struct Bridge {
     /// holds it for the whole turn, approval waits included — a locking read
     /// would never see the pending request and the popup would never show).
     approvals: Mutex<Option<Arc<astrid_core::approvals::ApprovalBridge>>>,
+    /// The browser engine (docs/browser-sandbox/ARCHITECTURE.md). None until
+    /// Kotlin attaches one: the TUI never does, and a phone whose WebView
+    /// refused the socket keeps it None — every browser call then answers
+    /// `browser_unavailable` with the measured reason instead of hanging.
+    browser: Mutex<Option<Arc<dyn astrid_core::browser::BrowserHost>>>,
     /// Cached sandbox folder (Build 2): the approval popup's 400 ms poll
     /// calls sandbox_dir() DURING a turn — with_core_ref would park on the
     /// core mutex the turn holds until the turn ends, but the turn waits
@@ -922,6 +944,7 @@ impl Bridge {
             store: None,
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            browser: Mutex::new(None),
             sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
@@ -937,6 +960,100 @@ impl Bridge {
             plugins_cache: Mutex::new(Vec::new()),
             memories_cache: Mutex::new(Vec::new()),
         }
+    }
+
+    // ---- browser sandbox (P0) ------------------------------------------
+
+    /// Kotlin attaches the engine once, after its WebView exists. Until then
+    /// every browser call answers `browser_unavailable` — the honest state of
+    /// a TUI, or of a phone whose WebView refused the debug socket.
+    pub fn attach_browser_host(&self, host: Box<dyn browser::BrowserHostCallback>) {
+        let installed = browser::install(host);
+        *self.browser.lock().unwrap_or_else(|e| e.into_inner()) = Some(installed);
+    }
+
+    /// Whether a browser engine is attached to this bridge.
+    pub fn browser_attached(&self) -> bool {
+        self.browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// What this device's WebView can do, measured by the runtime.
+    pub fn browser_probe(&self) -> Result<BrowserCapabilities, BrowserFfiError> {
+        let host = self.browser_host()?;
+        let caps = host.probe().map_err(BrowserFfiError::from)?;
+        Ok(caps.into())
+    }
+
+    /// Open a URL and come back with the page once it settles. Policy (local
+    /// files, the phone's own network) is enforced in the core, before the
+    /// engine is asked.
+    pub fn browser_open(
+        &self,
+        url: String,
+        wait_ms: u64,
+    ) -> Result<BrowserPage, BrowserFfiError> {
+        let host = self.browser_host()?;
+        let req = astrid_core::browser::OpenRequest::new(url).wait_ms(wait_ms);
+        let page = host.open(&req).map_err(BrowserFfiError::from)?;
+        if let Some(store) = &self.store {
+            let _ = store.append(
+                "browser.open",
+                &format!(
+                    "{} → {} ({} elements, {}, {} ms{})",
+                    page.url,
+                    page.title,
+                    page.elements,
+                    page.control_plane,
+                    page.elapsed_ms,
+                    if page.settled { "" } else { ", not settled" }
+                ),
+            );
+        }
+        Ok(page.into())
+    }
+
+    /// Click at a point in CSS pixels. The runtime paces the event and
+    /// reports what actually changed.
+    pub fn browser_click(&self, x: f64, y: f64) -> Result<BrowserAct, BrowserFfiError> {
+        let host = self.browser_host()?;
+        let req = astrid_core::browser::ClickRequest {
+            session: astrid_core::browser::DEFAULT_SESSION.to_string(),
+            x,
+            y,
+        };
+        let act = host.click(&req).map_err(BrowserFfiError::from)?;
+        if let Some(store) = &self.store {
+            let _ = store.append(
+                "browser.click",
+                &format!("({x:.0}, {y:.0}) → {} on {}", act.effect, act.url),
+            );
+        }
+        Ok(act.into())
+    }
+
+    /// Capture the visible frame as PNG.
+    pub fn browser_screenshot(&self) -> Result<BrowserFrame, BrowserFfiError> {
+        let host = self.browser_host()?;
+        let req = astrid_core::browser::ShotRequest {
+            session: astrid_core::browser::DEFAULT_SESSION.to_string(),
+        };
+        let frame = host.screenshot(&req).map_err(BrowserFfiError::from)?;
+        Ok(frame.into())
+    }
+
+    /// Run a read-only script in the isolated world (`browser_eval` is off by
+    /// default in the tool surface; this is the runtime's own entry point).
+    pub fn browser_evaluate(&self, script: String) -> Result<BrowserEval, BrowserFfiError> {
+        let host = self.browser_host()?;
+        let req = astrid_core::browser::EvalRequest {
+            session: astrid_core::browser::DEFAULT_SESSION.to_string(),
+            script,
+        };
+        let out = host.evaluate(&req).map_err(BrowserFfiError::from)?;
+        Ok(out.into())
     }
 
     /// Bridge with the audit/event log open at `path`. Every open logs a
@@ -958,6 +1075,7 @@ impl Bridge {
             store: Some(Arc::new(store)),
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            browser: Mutex::new(None),
             sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
@@ -1006,6 +1124,7 @@ impl Bridge {
             store: Some(Arc::new(store)),
             core: Mutex::new(None),
             approvals: Mutex::new(None),
+            browser: Mutex::new(None),
             sandbox_str: Mutex::new(String::new()),
             pending_shell: Mutex::new(None),
             stream_ring: std::sync::Arc::new(StreamRing::default()),
