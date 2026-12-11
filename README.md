@@ -7,7 +7,16 @@ keyboard-driven terminal, a native Android app, and a headless CLI. Every tool
 call passes the same eight gates and leaves the same receipt, so what the agent
 claims can be checked against what it did.
 
-![Astrid architecture: surfaces, the composition root, runtime services, capability planes, state, the core contract, and the eight gates every tool call passes](docs/assets/astrid-architecture.png)
+## Screenshots
+
+Rendered from the real Compose UI and the real Rust core (v0.6.0.1) — not
+mockups:
+
+<p align="center">
+  <img src="docs/assets/screenshots/chat.png" width="270" alt="Chat: a streamed answer, phase rail, tool receipt and the offline agent saying so">
+  <img src="docs/assets/screenshots/settings.png" width="270" alt="Settings: agent runtime, approvals, capabilities, permission profile, providers">
+  <img src="docs/assets/screenshots/backend.png" width="270" alt="Backend: point the turn loop at an OpenHands agent server">
+</p>
 
 ## Principles
 
@@ -148,6 +157,7 @@ delegation, signed release builds.
 
 | Document | What is in it |
 |---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The design record: crate boundaries, the eight gates, and the diagram in `docs/assets/` |
 | [docs/PROTOCOLS.md](docs/PROTOCOLS.md) | The frozen contracts: memory verbs, receipts, hooks, gates |
 | [docs/audit.md](docs/audit.md) | What the audit log records, and what it does not |
 | [docs/PORT-MAP.md](docs/PORT-MAP.md) | What was kept, cut and redesigned from the Jexi OS project |
