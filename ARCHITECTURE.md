@@ -2,14 +2,17 @@
 
 This document is the load-bearing design record. Every crate, every protocol,
 and every decision boundary is listed here. The rendered diagrams live in
-`docs/assets/astrid-architecture.png` (crate layers + the eight-gate tool
-pipeline) and `docs/assets/astrid-infrastructure.png` (runtime topology).
+`docs/assets/astrid-architecture.png` (surfaces, crate layers, capability
+planes, the eight-gate tool pipeline; source in `docs/assets/architecture.html`)
+and `docs/assets/astrid-infrastructure.png` (runtime topology). The browser
+sandbox has its own record in `docs/browser-sandbox/ARCHITECTURE.md`.
 
 ## 1. Shape
 
-Astrid is a **single Rust binary** composed of a cargo workspace of seven
-crates. There is no server, no socket, no browser. The TUI is the only surface;
-the same binary also exposes three headless modes (`ask`, `eval`, `doctor`)
+Astrid is a **cargo workspace of eleven crates** behind one binary and one
+UniFFI bridge. There is no server and no bundled browser engine. Three
+surfaces drive the same core: the TUI, the Android app (Compose over UniFFI),
+and three headless modes (`ask`, `eval`, `doctor`)
 that drive the identical runtime for scripting and CI.
 
 Dependency graph (arrows point at what is depended on):

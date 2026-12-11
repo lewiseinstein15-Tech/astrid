@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Astrid — architecture</title>
+<style>
+  :root{
+    --bg:#0b1014;--panel:#111a20;--panel2:#0e161b;--line:#22323c;--line2:#2c404c;
+    --ink:#dfe9ee;--dim:#8fa3ae;--faint:#5d7480;
+    --amber:#f0b429;--cyan:#4fd1c5;--violet:#b392f0;--green:#7ec699;--red:#e06c75;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);width:1560px;padding:30px 34px 26px;
+       font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  h1{margin:0;font-size:25px;letter-spacing:.14em;font-weight:700}
+  h1 span{color:var(--amber)}
+  .sub{color:var(--dim);margin-top:6px;font-size:13.5px}
+  .rule{height:1px;background:linear-gradient(90deg,var(--amber),#22323c 40%,transparent);margin:16px 0 18px}
+
+  .sec{border:1px solid var(--line);border-radius:11px;background:var(--panel2);margin-bottom:9px;overflow:hidden}
+  .head{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;
+        background:#0d151a;border-bottom:1px solid var(--line)}
+  .head .t{font-size:10.5px;letter-spacing:.2em;color:var(--dim)}
+  .head .t b{color:var(--ink);font-weight:600}
+  .head .n{font-size:10px;color:var(--faint);letter-spacing:.06em}
+  .body{padding:10px}
+  .row{display:grid;gap:9px}
+  .c3{grid-template-columns:repeat(3,1fr)}
+  .c4{grid-template-columns:repeat(4,1fr)}
+  .c2{grid-template-columns:1fr 1fr}
+
+  .card{border:1px solid var(--line);border-radius:9px;background:#0c141a;padding:8px 10px}
+  .card>.name{font-size:12.5px;font-weight:700;color:#e9f1f5;letter-spacing:.02em}
+  .card .kind{font-size:10px;color:var(--faint);letter-spacing:.09em;margin-top:1px;text-transform:uppercase}
+  .card ul{margin:6px 0 0;padding-left:15px}
+  .card li{font-size:11.5px;color:var(--dim);margin:2px 0}
+  .card li b{color:var(--ink);font-weight:600}
+  .card .tag{display:inline-block;margin-top:6px;font-size:9.5px;letter-spacing:.1em;
+             padding:1px 6px;border-radius:20px;border:1px solid var(--line2);color:var(--faint)}
+  .new .name{color:var(--amber)}
+  .new{border-color:#4a3a17;background:#141008}
+  .new .tag{border-color:#4a3a17;color:var(--amber)}
+  .core{border-color:#2f4a3c;background:#0b1511}
+  .core .name{color:var(--green)}
+  .root .name{color:var(--cyan)}
+
+  .flow{display:flex;justify-content:center;align-items:center;gap:10px;color:var(--faint);
+        font-size:10.5px;letter-spacing:.12em;padding:2px 0 7px}
+  .flow .a{color:var(--line2)}
+
+  .gates{display:grid;grid-template-columns:repeat(8,1fr);gap:7px;margin-top:2px}
+  .gate{border:1px solid var(--line);border-radius:8px;background:#0c141a;padding:7px 8px;text-align:center}
+  .gate .i{font-size:9.5px;color:var(--faint)}
+  .gate .g{font-size:11px;color:var(--ink);margin-top:2px;line-height:1.25}
+  .gate.hot{border-color:#4a3a17;background:#141008}
+  .gate.hot .g{color:var(--amber)}
+  .foot{display:flex;justify-content:space-between;color:var(--faint);font-size:10.5px;margin-top:9px}
+</style>
+</head>
+<body>
+
+<h1>ASTRID — <span>ARCHITECTURE</span></h1>
+<div class="sub">One Rust core, three surfaces, and every tool call passing the same gate and leaving the same receipt.</div>
+<div class="rule"></div>
+
+<!-- SURFACES -->
+<div class="sec">
+  <div class="head"><div class="t"><b>SURFACES</b> — three ways in, one runtime behind them</div><div class="n">the UI draws; decisions live in the core</div></div>
+  <div class="body">
+    <div class="row c3">
+      <div class="card"><div class="name">Android</div><div class="kind">Compose · UniFFI Bridge</div>
+        <ul><li>chat, live turn, tool cards</li><li>approval popup, takeover</li><li>memory, skills, scheduler, settings</li></ul></div>
+      <div class="card"><div class="name">TUI</div><div class="kind">ratatui · default binary</div>
+        <ul><li>streamed transcript, receipt cards</li><li>approval rows, narration</li><li><b>/theme</b> <b>/tools</b> <b>/skills</b> <b>/mcp</b></li></ul></div>
+      <div class="card"><div class="name">Headless</div><div class="kind">same binary, no TTY</div>
+        <ul><li><b>astrid ask</b> — one-shot turn</li><li><b>astrid eval</b> — JSON report</li><li><b>astrid doctor</b> — live health</li></ul></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow"><span>↓</span><span class="a">──────────────</span><span>events · approvals · tool dispatch</span><span class="a">──────────────</span><span>↓</span></div>
+
+<!-- COMPOSITION ROOT -->
+<div class="sec">
+  <div class="head"><div class="t"><b>COMPOSITION ROOT</b> — the only crate allowed to wire everything</div><div class="n">astrid (bin)</div></div>
+  <div class="body">
+    <div class="card root">
+      <div class="name">astrid</div><div class="kind">turn loop · kernel · delegation</div>
+      <ul><li>eight-stage turn: <b>think → act → observe</b>, budgeted</li>
+        <li>kernel intent gate — small talk, capability answers and tasks route differently, zero model calls for the first two</li>
+        <li>delegation — read-only sub-turns · event pump → append-only log · approval flows</li></ul>
+    </div>
+  </div>
+</div>
+
+<div class="flow"><span>↓</span><span class="a">──────────────</span><span>model access · tools · who can act</span><span class="a">──────────────</span><span>↓</span></div>
+
+<!-- RUNTIME SERVICES -->
+<div class="sec">
+  <div class="head"><div class="t"><b>RUNTIME SERVICES</b> — each does one job</div><div class="n">no duplicate implementation anywhere</div></div>
+  <div class="body">
+    <div class="row c4">
+      <div class="card"><div class="name">astrid-providers</div><div class="kind">model access</div>
+        <ul><li>cooldown-aware ladder</li><li>SSE streaming, tool fragments</li><li>deterministic offline agent, labelled <b>offline</b></li></ul></div>
+      <div class="card"><div class="name">astrid-local-llm</div><div class="kind">on-device rung</div>
+        <ul><li>GGUF in-process (candle, pure Rust)</li><li>no C++ toolchain, no key</li><li>repetition penalty, markdown out</li></ul></div>
+      <div class="card"><div class="name">astrid-tools</div><div class="kind">action + safety</div>
+        <ul><li><b>28</b> builtins: fs · shell · memory · skills · web · meta</li><li>risk ladder safe→external</li><li>path confinement · RiskGuard on real args</li></ul></div>
+      <div class="card"><div class="name">astrid-workforce</div><div class="kind">who can act</div>
+        <ul><li>12 agents · 5 divisions</li><li>SKILL.md discovery, progressive</li><li>project skills override bundled</li></ul></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow"><span>↓</span><span class="a">──────────────</span><span>capability planes — each behind the same registry and receipt pipeline</span><span class="a">──────────────</span><span>↓</span></div>
+
+<!-- CAPABILITY PLANES -->
+<div class="sec">
+  <div class="head"><div class="t"><b>CAPABILITY PLANES</b> — optional, first-class, never a side channel</div><div class="n">unavailable is a reported state, not a crash</div></div>
+  <div class="body">
+    <div class="row c4">
+      <div class="card"><div class="name">astrid-mcp</div><div class="kind">stdio servers</div>
+        <ul><li>handshake, discovery, adapters</li><li>tools default to <b>High</b></li><li>same receipts as builtins</li></ul></div>
+      <div class="card"><div class="name">plugins</div><div class="kind">manifests</div>
+        <ul><li>plugins/&lt;name&gt;/plugin.toml</li><li>loaded at startup as tools</li><li>no shell interpolation of model text</li></ul></div>
+      <div class="card"><div class="name">astrid-openhands</div><div class="kind">remote backend</div>
+        <ul><li>REST bridge to an agent server</li><li>hands over the turn loop, keeps receipts</li><li>switchable in Settings → Backend</li></ul></div>
+      <div class="card new"><div class="name">browser sandbox</div><div class="kind">system WebView · CDP · P0</div>
+        <ul><li>private display, debug socket per session</li><li><b>BrowserHost</b> trait; no <b>Runtime.enable</b></li><li>per-site grants, irreversible always asks</li></ul>
+        <div class="tag">docs/browser-sandbox</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow"><span>↓</span><span class="a">──────────────</span><span>state — markdown-first, rebuildable, append-only</span><span class="a">──────────────</span><span>↓</span></div>
+
+<!-- STATE -->
+<div class="sec">
+  <div class="head"><div class="t"><b>STATE</b> — what the agent remembers and what it can prove</div><div class="n">astrid-memory · SQLite store</div></div>
+  <div class="body">
+    <div class="row c2">
+      <div class="card"><div class="name">astrid-memory</div><div class="kind">five-verb protocol v1</div>
+        <ul><li>recall · remember · entity · synthesize · forget</li><li>markdown pages + sha256 manifest</li><li>BM25-lite + recency + phrase → RRF fusion</li></ul></div>
+      <div class="card"><div class="name">store</div><div class="kind">SQLite · append-only</div>
+        <ul><li>events + envelopes, capped at 20k, pruned in 2048-row batches</li><li>capabilities registry snapshot at boot</li><li>sessions, messages, uploads, approvals, tasks</li></ul></div>
+    </div>
+  </div>
+</div>
+
+<div class="flow"><span>↓</span><span class="a">──────────────</span><span>the vocabulary every crate speaks — depends on nothing internal</span><span class="a">──────────────</span><span>↓</span></div>
+
+<!-- FOUNDATION -->
+<div class="sec">
+  <div class="head"><div class="t"><b>FOUNDATION</b> — the contract</div><div class="n">astrid-core</div></div>
+  <div class="body">
+    <div class="card core">
+      <div class="name">astrid-core</div><div class="kind">receipts · config · kernel · hooks · browser policy</div>
+      <ul><li><b>14-event receipt taxonomy v1</b> — redaction (keys blanked, 200-char cap)</li>
+        <li><b>9-event hook contract v1</b> — every event fired, none invented</li>
+        <li>typed config + <b>key_ref</b> validation — a key is a name, never a literal</li>
+        <li><b>browser</b> — the <b>BrowserHost</b> trait, navigation policy (http/https only, no loopback), irreversible-action classifier</li></ul>
+    </div>
+  </div>
+</div>
+
+<!-- GATES -->
+<div class="sec" style="margin-top:12px">
+  <div class="head"><div class="t"><b>EVERY TOOL CALL PASSES EIGHT GATES</b> — no exceptions</div><div class="n">a started receipt always reaches exactly one terminal receipt</div></div>
+  <div class="body">
+    <div class="gates">
+      <div class="gate"><div class="i">1</div><div class="g">plan<br>gate</div></div>
+      <div class="gate"><div class="i">2</div><div class="g">PreToolUse<br>hook</div></div>
+      <div class="gate"><div class="i">3</div><div class="g">permission<br>gate</div></div>
+      <div class="gate hot"><div class="i">4</div><div class="g">RiskGuard<br><span style="color:#8fa3ae">real args</span></div></div>
+      <div class="gate"><div class="i">5</div><div class="g">ring guard<br><span style="color:#8fa3ae">sandbox</span></div></div>
+      <div class="gate hot"><div class="i">6</div><div class="g">approval<br><span style="color:#8fa3ae">pauses the turn</span></div></div>
+      <div class="gate"><div class="i">7</div><div class="g">execute<br><span style="color:#8fa3ae">confined</span></div></div>
+      <div class="gate"><div class="i">8</div><div class="g">receipt<br><span style="color:#8fa3ae">redacted</span></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  <span>astrid-ffi is the only Kotlin-facing crate — the Android app never links the workspace directly</span>
+  <span>docs/PROTOCOLS.md · docs/browser-sandbox/ARCHITECTURE.md</span>
+</div>
+
+</body>
+</html>
