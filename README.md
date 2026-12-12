@@ -9,7 +9,7 @@ claims can be checked against what it did.
 
 ## Screenshots
 
-Rendered from the real Compose UI and the real Rust core (v0.6.3) — not
+Rendered from the real Compose UI and the real Rust core (v0.6.4) — not
 mockups:
 
 <p align="center">
@@ -142,7 +142,7 @@ OpenHands server. The latest debug APK is attached to
 
 ## Status
 
-**v0.6.3** — the Rust workspace is green and the Android suite runs 186 unit
+**v0.6.4** — the Rust workspace is green and the Android suite runs 186 unit
 tests. In the tree and wired: the eight-gate turn loop, five-verb memory, 28
 builtins (33 on the phone, where the browser group is attached), provider
 ladder with on-device and offline rungs, MCP, plugins, web search and fetch,

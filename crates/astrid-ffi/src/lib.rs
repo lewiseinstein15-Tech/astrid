@@ -1234,6 +1234,35 @@ impl Bridge {
         probe_endpoint(base_url.trim())
     }
 
+    /// Drop the on-device weights. Called when the system says memory is
+    /// tight or the app is going to the background: a 1.5B model held
+    /// resident is the first thing the low-memory killer takes, and taking
+    /// it back on our terms beats being killed while the user is elsewhere.
+    /// The next turn pays the load again. Returns whether anything was held.
+    pub fn unload_local_model(&self) -> bool {
+        let Ok(dir) = self.attached_data_dir() else {
+            return false;
+        };
+        let Ok((cfg, _)) = AstridConfig::load(&dir) else {
+            return false;
+        };
+        let Some(gguf) = cfg.providers.local.model_path.clone() else {
+            return false;
+        };
+        let Some(tok) = cfg.providers.local.tokenizer_path.clone() else {
+            return false;
+        };
+        let provider = astrid_providers::LocalProvider::new(
+            gguf,
+            tok,
+            cfg.providers.local.n_ctx,
+            cfg.providers.local.max_tokens,
+            cfg.providers.local.temperature,
+            local_protocol(&cfg.providers.local),
+        );
+        provider.unload()
+    }
+
     /// Load the on-device model now rather than inside the first turn.
     /// Blocking (seconds to tens of seconds); the caller runs it off the UI
     /// thread. Returns how long the load took.

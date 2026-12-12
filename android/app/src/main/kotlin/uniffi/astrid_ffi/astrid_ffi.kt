@@ -873,6 +873,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_tool_names(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_unload_local_model(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_uploads(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_uptime_ms(
@@ -1074,6 +1076,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_tool_names(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_unload_local_model(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_uploads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_uptime_ms(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1409,6 +1413,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_tool_names() and 0xFFFF) != 45792) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_unload_local_model() and 0xFFFF) != 28978) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_uploads() and 0xFFFF) != 22970) {
@@ -2279,6 +2286,15 @@ public interface BridgeInterface {
      * The names of the tools the model will actually see, in menu order.
      */
     fun `toolNames`(): List<kotlin.String>
+    
+    /**
+     * Drop the on-device weights. Called when the system says memory is
+     * tight or the app is going to the background: a 1.5B model held
+     * resident is the first thing the low-memory killer takes, and taking
+     * it back on our terms beats being killed while the user is elsewhere.
+     * The next turn pays the load again. Returns whether anything was held.
+     */
+    fun `unloadLocalModel`(): kotlin.Boolean
     
     fun `uploads`(): List<UploadRecord>
     
@@ -3623,6 +3639,26 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_tool_names(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Drop the on-device weights. Called when the system says memory is
+     * tight or the app is going to the background: a 1.5B model held
+     * resident is the first thing the low-memory killer takes, and taking
+     * it back on our terms beats being killed while the user is elsewhere.
+     * The next turn pays the load again. Returns whether anything was held.
+     */override fun `unloadLocalModel`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_unload_local_model(
         it,
         _status)
 }

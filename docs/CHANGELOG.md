@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.6.4 (versionCode 60400) — the on-device turn stops killing the process
+
+The report from the phone said `LOW MEMORY`, four times, not a crash. The
+model was fine: the *prompt* was the problem. A chat turn handed the engine a
+3,000-token prompt, and one forward pass over it asks candle for the whole
+attention matrix — `[heads, seq, kv_seq]` in f32, twice (scores, then softmax)
+— which on a 1.5B model is well over a gigabyte of transient on top of the
+1.6 GB of weights. The low-memory killer ends the process; the user sees a
+dead phone. The "Test this model" button never showed it because its prompt is
+twenty tokens.
+
+- **Prefill is chunked.** The prompt is fed 64 tokens at a time; the KV cache
+  carries the state across slices, so the logits are identical and the peak
+  memory is a few tens of MB instead of gigabytes. This is the fix for the
+  kill.
+- **The prompt is sized to the model's context, tools included.** The budget
+  used to account for the system prompt only, then append the tool menu on
+  top; 28 builtins serialise to ~10k characters (~2.5k tokens), which is most
+  of a 4k context before a single turn is in it. The engine then trimmed the
+  front of the tokens — the system prompt and half a JSON schema. Now one
+  budget covers system + menu + transcript, the menu is trimmed from the last
+  tool down (and dropped entirely when it cannot fit), and the user's question
+  always survives. A 4k context gets ~10.7k characters, capped at 24k.
+- **The weights are given back when memory is tight.** `onTrimMemory` at
+  `RUNNING_CRITICAL` or above unloads the model on a worker thread; the next
+  turn pays the load. Being killed while the user is in another app is worse
+  than a slow first token.
+- **The test reports the rate.** "2 tokens in 14.9s (0.1 tok/s) · too slow for
+  chat on this phone" says what the number means. A 1.5B model on a phone is
+  ~1 tok/s, so a 150-token answer is minutes; the 360M model is the one to
+  chat with.
+
+
 ## 0.6.3 (versionCode 60300) — the browser tools become opt-in
 
 - **The five `browser_*` tools are no longer in the tool list by default.**

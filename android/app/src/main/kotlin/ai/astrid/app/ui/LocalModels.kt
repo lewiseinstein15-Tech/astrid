@@ -367,8 +367,19 @@ fun OnDeviceModelSection(bridge: Bridge, onLadderChanged: () -> Unit) {
                                 runCatching { bridge.localTest("Say hello in one short sentence.") }
                             }
                             res.onSuccess {
+                                // The rate is the number that decides whether
+                                // chat is usable: a reply is 80–200 tokens, so
+                                // 1 tok/s is a three-minute answer.
+                                val secs = it.ms.toDouble() / 1000.0
+                                val rate = if (secs > 0.0) it.tokens.toDouble() / secs else 0.0
+                                val verdict = when {
+                                    rate >= 8.0 -> ""
+                                    rate >= 2.0 -> " · slow for chat"
+                                    else -> " · too slow for chat on this phone"
+                                }
                                 testReply = model.id to
-                                    "\"${it.text}\" — ${it.tokens} tokens in ${it.ms.toDouble() / 1000.0}s"
+                                    "\"${it.text}\" — ${it.tokens} tokens in ${"%.1f".format(secs)}s " +
+                                    "(${"%.1f".format(rate)} tok/s)$verdict"
                             }.onFailure { message = "Test failed: ${it.message}" }
                             busy = null
                         }

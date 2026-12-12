@@ -78,6 +78,26 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    /**
+     * Give the on-device weights back before the system decides to take them.
+     * A 1.5B model is ~1.6 GB resident; when another app needs memory the
+     * low-memory killer ends this process, and the user sees a dead phone
+     * rather than a slow reply. Unloading on our own terms costs the next
+     * load (~10 s) and keeps the app alive.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            // The mutex is held for a whole turn, so never do this on the UI
+            // thread: a turn in flight would freeze the frame.
+            Thread {
+                runCatching {
+                    if (AstridBridge.isReady()) AstridBridge.bridge.unloadLocalModel()
+                }
+            }.apply { isDaemon = true }.start()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

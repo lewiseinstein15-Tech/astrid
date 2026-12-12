@@ -4,7 +4,7 @@
 //! then kept resident. Generation is CPU-bound, so it runs on the blocking
 //! pool behind a mutex — one reply at a time, like a real local model.
 
-use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, ToolSpec, Usage};
+use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, Usage};
 use crate::protocol::{RungProtocol, HERMES_TOOL_PROTOCOL_PROMPT, TEXT_TOOL_PROTOCOL_PROMPT};
 use astrid_core::{Error, Result};
 use astrid_local_llm::{
@@ -19,6 +19,16 @@ pub const LOCAL_RUNG_ID: &str = "on-device";
 /// Prompt characters kept from the transcript (~4 chars per token). Older
 /// turns are dropped rather than truncated mid-message.
 const PROMPT_CHAR_BUDGET: usize = 12_000;
+
+/// Chars per token assumed when sizing a prompt to a context window.
+const CHARS_PER_TOKEN: usize = 3;
+
+/// Ceiling for the derived budget: past this the prefill on a phone costs
+/// minutes, so a bigger context buys nothing a chat turn can use.
+const MAX_PROMPT_CHARS: usize = 24_000;
+
+/// A turn shorter than this is not worth sending; tools give way to it.
+const MIN_TURN_CHARS: usize = 400;
 
 type Engine = Arc<Mutex<Option<Box<dyn TextGen>>>>;
 type Loader = Arc<dyn Fn() -> Result<Box<dyn TextGen>> + Send + Sync>;
@@ -39,6 +49,11 @@ pub struct LocalProvider {
     tokenizer: PathBuf,
     max_tokens: usize,
     temperature: f32,
+    /// Prompt characters the turn may use, derived from the model's context.
+    /// The whole prompt — system, tool menu, transcript — has to fit here or
+    /// the engine trims tokens off the front and the model loses its
+    /// instructions halfway through the JSON of a tool schema.
+    budget_chars: usize,
     protocol: RungProtocol,
     /// The model's own chat template, when the GGUF carries one. Rendering it
     /// is the difference between a tool call and a plausible-looking guess.
@@ -61,11 +76,13 @@ impl LocalProvider {
         let (load_gguf, load_tokenizer) = (gguf.clone(), tokenizer.clone());
         let engine = shared_engine(&gguf);
         let template = chat_template(&gguf).ok().flatten();
+        let max_tokens = max_tokens.clamp(16, 2048) as usize;
         Self {
             gguf,
             tokenizer,
-            max_tokens: max_tokens.clamp(16, 2048) as usize,
+            max_tokens,
             temperature,
+            budget_chars: prompt_budget(n_ctx, max_tokens),
             protocol,
             template,
             engine,
@@ -93,6 +110,19 @@ impl LocalProvider {
         Ok(())
     }
 
+    /// Drop the loaded weights. The next turn reloads them, which costs the
+    /// load but gives the RAM back — the difference between surviving another
+    /// app opening and being killed for memory while idle.
+    pub fn unload(&self) -> bool {
+        let mut guard = match self.engine.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let had = guard.is_some();
+        *guard = None;
+        had
+    }
+
     /// Speak a different tool protocol (agent-tuned models use Hermes).
     pub fn with_protocol(mut self, protocol: RungProtocol) -> Self {
         self.protocol = protocol;
@@ -111,6 +141,7 @@ impl LocalProvider {
             tokenizer: PathBuf::new(),
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
+            budget_chars: PROMPT_CHAR_BUDGET,
             protocol: RungProtocol::Text,
             template: None,
             engine: Arc::new(Mutex::new(None)),
@@ -155,7 +186,12 @@ impl Provider for LocalProvider {
         &self,
         req: &ChatRequest,
     ) -> Result<tokio::sync::mpsc::Receiver<StreamItem>> {
-        let prompt = prompt_for(req, self.template.as_deref(), self.protocol);
+        let prompt = prompt_for(
+            req,
+            self.template.as_deref(),
+            self.protocol,
+            self.budget_chars,
+        );
         let engine = Arc::clone(&self.engine);
         let load = Arc::clone(&self.load);
         let max_tokens = self.max_tokens;
@@ -215,7 +251,12 @@ impl Provider for LocalProvider {
     }
 
     async fn chat(&self, req: &ChatRequest) -> Result<ChatResponse> {
-        let prompt = prompt_for(req, self.template.as_deref(), self.protocol);
+        let prompt = prompt_for(
+            req,
+            self.template.as_deref(),
+            self.protocol,
+            self.budget_chars,
+        );
         let engine = Arc::clone(&self.engine);
         let load = Arc::clone(&self.load);
         let max_tokens = self.max_tokens;
@@ -257,8 +298,22 @@ fn seed() -> u64 {
         .unwrap_or(7)
 }
 
+/// Characters of prompt a context of `n_ctx` can hold, minus the reply.
+/// Three characters per token is deliberately pessimistic: the tool menu is
+/// JSON, which tokenises worse than prose, and a prompt that overflows is
+/// trimmed from the front — which throws away the system prompt first.
+fn prompt_budget(n_ctx: u32, max_tokens: usize) -> usize {
+    let room = (n_ctx as usize).saturating_sub(max_tokens).max(256);
+    (room * CHARS_PER_TOKEN).min(MAX_PROMPT_CHARS)
+}
+
 /// Build the ChatML prompt, keeping the newest turns that fit the budget.
-fn prompt_for(req: &ChatRequest, template: Option<&str>, protocol: RungProtocol) -> String {
+fn prompt_for(
+    req: &ChatRequest,
+    template: Option<&str>,
+    protocol: RungProtocol,
+    budget: usize,
+) -> String {
     let turns: Vec<(TurnRole, String)> = req
         .messages
         .iter()
@@ -283,7 +338,61 @@ fn prompt_for(req: &ChatRequest, template: Option<&str>, protocol: RungProtocol)
         })
         .collect();
 
-    let mut budget = PROMPT_CHAR_BUDGET.saturating_sub(req.system.len());
+    // The rung owns the prompt, so it also owns the tool teaching: no ladder
+    // transform reaches an on-device provider.
+    //
+    // Fixed costs are paid first, and the tool menu is the one that gives way:
+    // 28 builtins serialise to ~10k characters (~2.5k tokens), which is most
+    // of a 4k context before a single turn is in it. A menu the model has no
+    // room to read is worse than no menu — the user's question is the point.
+    let mut system = req.system.clone();
+    let mut tools: Vec<serde_json::Value> = Vec::new();
+    let mut tool_chars = 0usize;
+    if !req.tools.is_empty() {
+        match protocol {
+            RungProtocol::Text => {
+                // One fixed paragraph teaching `shell_run`; nothing to trim.
+                if system.len() + TEXT_TOOL_PROTOCOL_PROMPT.len() + MIN_TURN_CHARS <= budget {
+                    system.push_str(TEXT_TOOL_PROTOCOL_PROMPT);
+                }
+            }
+            RungProtocol::Hermes => {
+                let room = (budget * 3) / 4;
+                let mut kept = template_tools(req);
+                while !kept.is_empty() {
+                    let json = serde_json::to_string(&kept).map(|j| j.len()).unwrap_or(usize::MAX);
+                    let teaching = if template.is_some() {
+                        0
+                    } else {
+                        HERMES_TOOL_PROTOCOL_PROMPT.len() + json
+                    };
+                    if system.len() + json + teaching <= room {
+                        break;
+                    }
+                    kept.pop();
+                }
+                if !kept.is_empty() {
+                    if template.is_none() {
+                        let block = kept
+                            .iter()
+                            .map(|t| t.to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        system.push_str(&HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", &block));
+                    }
+                    tool_chars = serde_json::to_string(&kept).map(|j| j.len()).unwrap_or(0);
+                    tools = kept;
+                }
+            }
+            RungProtocol::Native => {}
+        }
+    }
+
+    // A template renders the menu beside the messages, so its size counts
+    // against the turn budget; the hand-written prompt already put it inside
+    // `system`.
+    let fixed = system.len() + if template.is_some() { tool_chars } else { 0 };
+    let mut budget = budget.saturating_sub(fixed);
     let mut keep_from = turns.len();
     while keep_from > 0 {
         // ChatML wrappers (<|im_start|>role\n … <|im_end|>\n) cost ~30 chars.
@@ -295,22 +404,6 @@ fn prompt_for(req: &ChatRequest, template: Option<&str>, protocol: RungProtocol)
         keep_from -= 1;
     }
     let turns = &turns[keep_from..];
-
-    // The rung owns the prompt, so it also owns the tool teaching: no ladder
-    // transform reaches an on-device provider.
-    let mut system = req.system.clone();
-    let tools = match protocol {
-        RungProtocol::Text if !req.tools.is_empty() => {
-            system.push_str(TEXT_TOOL_PROTOCOL_PROMPT);
-            Vec::new()
-        }
-        RungProtocol::Hermes if !req.tools.is_empty() && template.is_some() => template_tools(req),
-        RungProtocol::Hermes if !req.tools.is_empty() => {
-            system.push_str(&HERMES_TOOL_PROTOCOL_PROMPT.replace("{tools}", &tools_block(&req.tools)));
-            Vec::new()
-        }
-        _ => Vec::new(),
-    };
 
     if let Some(source) = template {
         let mut all = Vec::with_capacity(turns.len() + 1);
@@ -344,25 +437,10 @@ fn template_tools(req: &ChatRequest) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn tools_block(tools: &[ToolSpec]) -> String {
-    tools
-        .iter()
-        .map(|t| {
-            serde_json::json!({
-                "name": t.name,
-                "description": t.description,
-                "parameters": t.parameters_json_schema,
-            })
-            .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{ChatMessage, Role, ToolCall};
+    use crate::chat::{ChatMessage, Role, ToolCall, ToolSpec};
 
     struct Stub {
         reply: &'static str,
@@ -384,6 +462,29 @@ mod tests {
                 completion_tokens: 3.min(max_tokens) as u64,
             })
         }
+    }
+
+    #[test]
+    fn unload_drops_the_weights_and_the_next_turn_reloads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&loads);
+        let provider = LocalProvider::with_loader(Path::new("stub.gguf"), 64, 0.0, move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Stub {
+                reply: "hi",
+                seen: Arc::new(Mutex::new(String::new())),
+            }) as Box<dyn TextGen>)
+        });
+        assert!(!provider.unload(), "nothing was loaded yet");
+        provider.warm().unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        provider.warm().unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "warm reloaded a resident model");
+        assert!(provider.unload());
+        assert!(!provider.unload());
+        provider.warm().unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "the weights were not dropped");
     }
 
     #[tokio::test]
@@ -498,12 +599,87 @@ mod tests {
             messages,
             ..ChatRequest::default()
         };
-        let prompt = prompt_for(&req, None, RungProtocol::Text);
+        let prompt = prompt_for(&req, None, RungProtocol::Text, PROMPT_CHAR_BUDGET);
         assert!(prompt.len() <= PROMPT_CHAR_BUDGET + 200);
         assert!(!prompt.contains("oldest"));
         assert!(prompt.contains("Tool output:\nCargo.toml"));
         assert!(prompt.contains("[called shell_run"));
         assert_eq!(req.messages[0].role, Role::User);
+    }
+
+    /// The 28 builtins serialise to ~10k characters. On a 4k context that is
+    /// most of the prompt before a single turn is in it, and the engine used
+    /// to trim the front of the tokens — which is the system prompt and half a
+    /// JSON schema — to make room. The question is what must survive.
+    fn menu_of(n: usize) -> Vec<ToolSpec> {
+        (0..n)
+            .map(|i| ToolSpec {
+                name: format!("tool_{i}"),
+                description: "does a thing with the file system".into(),
+                parameters_json_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"path": {"type": "string", "description": "a path"}},
+                    "required": ["path"],
+                }),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_full_tool_menu_gives_way_to_the_question() {
+        let mut req = ChatRequest {
+            system: "s".repeat(600),
+            messages: vec![ChatMessage::user("what is a mutex?")],
+            ..ChatRequest::default()
+        };
+        req.tools = menu_of(28);
+        let budget = prompt_budget(4096, 512);
+        assert_eq!(budget, 10_752);
+        let prompt = prompt_for(&req, None, RungProtocol::Hermes, budget);
+        assert!(prompt.contains("what is a mutex?"), "the turn was cut");
+        assert!(prompt.len() <= budget + 200, "{} chars > {budget}", prompt.len());
+        assert!(!prompt.contains("tool_27"), "kept a menu that does not fit");
+        assert!(prompt.contains("tool_0"), "dropped the first tools, not the last");
+    }
+
+    #[test]
+    fn a_context_too_small_for_tools_sends_the_turn_alone() {
+        let mut req = ChatRequest {
+            system: "s".repeat(600),
+            messages: vec![ChatMessage::user("what is a mutex?")],
+            ..ChatRequest::default()
+        };
+        req.tools = menu_of(28);
+        // 512-token context, 128 for the reply: ~1.1k characters of prompt.
+        let prompt = prompt_for(&req, None, RungProtocol::Hermes, prompt_budget(512, 128));
+        assert!(prompt.contains("what is a mutex?"));
+        assert!(!prompt.contains("tool_0"), "a menu the model cannot read");
+        assert!(!prompt.contains("<tools>"), "taught a protocol with no tools");
+    }
+
+    #[test]
+    fn a_template_rung_keeps_the_menu_inside_the_budget() {
+        let template = "{{ messages[0].content }}<tools>{{ tools|string }}</tools>{{ messages[1].content }}";
+        let mut req = ChatRequest {
+            system: "sys".into(),
+            messages: vec![ChatMessage::user("list files")],
+            ..ChatRequest::default()
+        };
+        req.tools = menu_of(28);
+        let budget = prompt_budget(2048, 256);
+        let prompt = prompt_for(&req, Some(template), RungProtocol::Hermes, budget);
+        assert!(prompt.contains("list files"));
+        assert!(prompt.len() <= budget + 200, "{} chars > {budget}", prompt.len());
+    }
+
+    #[test]
+    fn the_budget_follows_the_context_and_has_a_ceiling() {
+        assert_eq!(prompt_budget(4096, 512), 10_752);
+        assert_eq!(prompt_budget(2048, 512), 4_608);
+        // A huge context must not buy a prompt that takes minutes to prefill.
+        assert_eq!(prompt_budget(131_072, 512), MAX_PROMPT_CHARS);
+        // A tiny context still leaves room for one exchange.
+        assert_eq!(prompt_budget(64, 1024), 256 * CHARS_PER_TOKEN);
     }
 
     #[test]
@@ -519,7 +695,7 @@ mod tests {
             description: "Run a shell command".into(),
             parameters_json_schema: serde_json::json!({"type": "object"}),
         });
-        let prompt = prompt_for(&req, Some(template), RungProtocol::Hermes);
+        let prompt = prompt_for(&req, Some(template), RungProtocol::Hermes, PROMPT_CHAR_BUDGET);
         assert!(prompt.starts_with("sys|<tools>[{"), "the system turn leads: {prompt}");
         let tools = prompt
             .split("<tools>")
@@ -545,7 +721,7 @@ mod tests {
             description: "Run a shell command".into(),
             parameters_json_schema: serde_json::json!({"type": "object"}),
         });
-        let prompt = prompt_for(&req, Some(template), RungProtocol::Text);
+        let prompt = prompt_for(&req, Some(template), RungProtocol::Text, PROMPT_CHAR_BUDGET);
         assert!(!prompt.contains("TOOLS"), "a chat model is not offered tools: {prompt}");
     }
 }

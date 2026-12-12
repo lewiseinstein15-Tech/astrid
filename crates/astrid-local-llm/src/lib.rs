@@ -41,6 +41,11 @@ pub struct CatalogEntry {
 const REPEAT_WINDOW: usize = 96;
 const REPEAT_PENALTY: f32 = 1.15;
 
+/// Prompt tokens per prefill forward pass. The attention matrix grows with the
+/// square of this, so it is the knob that keeps a long prompt from costing
+/// gigabytes of transient memory.
+const PREFILL_CHUNK: usize = 64;
+
 /// Tiny Apache-2.0 instruction models with open downloads (no account).
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
@@ -375,13 +380,31 @@ impl TextGen for LocalEngine {
         let prompt_tokens = ids.len() as u64;
 
         self.weights.clear_kv_cache();
+        // Prefill in slices. Candle builds the full attention matrix for the
+        // positions it is handed — [heads, seq, kv_seq] in f32, twice over
+        // (scores, then softmax) — so one pass over a 3k-token prompt asks for
+        // ~1.5 GB of transient on a 12-head model. On a phone that is a
+        // low-memory kill in the middle of the first turn, not an error. The
+        // KV cache carries the state across slices, so the logits are the
+        // same; only the peak drops.
         let logits = {
-            let input = Tensor::new(ids.as_slice(), &Device::Cpu)
-                .and_then(|t| t.unsqueeze(0))
-                .map_err(|e| err("input tensor", e))?;
-            self.weights
-                .forward(&input, 0)
-                .and_then(|t| t.squeeze(0))
+            let mut pos = 0usize;
+            let mut last: Option<Tensor> = None;
+            for chunk in ids.chunks(PREFILL_CHUNK) {
+                let input = Tensor::new(chunk, &Device::Cpu)
+                    .and_then(|t| t.unsqueeze(0))
+                    .map_err(|e| err("input tensor", e))?;
+                // `forward` keeps only the last position's logits, so each
+                // slice hands back [1, 1, vocab] and the previous one is freed.
+                last = Some(
+                    self.weights
+                        .forward(&input, pos)
+                        .map_err(|e| err("forward", e))?,
+                );
+                pos += chunk.len();
+            }
+            last.ok_or_else(|| err("forward", candle_core::Error::Msg("empty prompt".into())))?
+                .squeeze(0)
                 .and_then(|t| t.squeeze(0))
                 .map_err(|e| err("forward", e))?
         };

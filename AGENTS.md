@@ -134,6 +134,25 @@
    (the updater parses it), then download the asset back and compare digests.
 
 
+## On-device prompt and memory (learned the hard way in 0.6.4)
+
+`LocalEngine::generate_stream` prefills in 64-token slices. Do not "optimise"
+that back into one pass: candle allocates `[heads, seq, kv_seq]` f32 twice per
+forward (scores, softmax), so a 3k-token prompt asks for ~1.5 GB of transient
+on top of the weights and the phone's lmkd ends the process mid-turn. A phone
+report of "the app crashed when I pressed send" with `LOW MEMORY` exits is
+this, not a segfault.
+
+`prompt_for` sizes the whole prompt — system, tool menu, transcript — to
+`prompt_budget(n_ctx, max_tokens)` (3 chars/token, 24k ceiling). The 28
+builtins are ~10k characters of JSON, so on a 4k context the menu is trimmed
+from the last tool down and may be dropped entirely. Keep the question: the
+engine trims tokens from the front when a prompt overflows, which eats the
+system prompt first.
+
+`LocalProvider::unload()` (FFI `unload_local_model`) is called from
+`MainActivity.onTrimMemory` at `RUNNING_CRITICAL`; the next turn reloads.
+
 The arm64 cross-build needs three things that are easy to lose between
 sessions: `PATH=/workspace/toolchain/shim:$PATH`, a `clang` symlink in that
 shim (its wrapper scripts exec `$bin_dir/clang`), and
