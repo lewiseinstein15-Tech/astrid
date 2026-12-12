@@ -80,6 +80,14 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
         ListRow("C", AccentSlate, "Capabilities", "The registry the app ships — built, partial, absent", tag = "settings/capabilities") {
             onOpen(Screen.Capabilities)
         }
+        val browserOn = remember { runCatching { bridge.browserToolsEnabled() }.getOrDefault(false) }
+        ListRow(
+            "B", AccentSlate, "Browser tools",
+            "Open, read and click real pages in a private WebView",
+            chipLabel = if (browserOn) "On" else "Off",
+            chipAccent = if (browserOn) AccentGreen else TextMuted,
+            tag = "settings/browser",
+        ) { onOpen(Screen.Browser) }
         ListRow("A", AccentSlate, "About and updates", "Version and build info", chipLabel = "v$version", tag = "settings/about") {
             onOpen(Screen.About)
         }
@@ -107,6 +115,112 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
         )
         FilledButton("Add custom provider", AccentSlate, tag = "settings/add-provider") {
             onOpen(Screen.Providers)
+        }
+    }
+}
+
+/**
+ * Browser tools — the opt-in gate for the five `browser_*` tools.
+ *
+ * Attaching the host at boot only stores a context; the WebView does not exist
+ * until a call needs it. This screen is where the engine is asked to prove
+ * itself on THIS device (the P0 check: create the WebView, open the devtools
+ * socket, answer a CDP command). Only a probe that answers turns the group on.
+ * A device where the WebView misbehaves keeps chat on the 28 builtins.
+ */
+@Composable
+fun BrowserScreen(bridge: Bridge, onMenu: () -> Unit) {
+    val runtime = ai.astrid.app.browser.BrowserRuntime
+    var enabled by remember { mutableStateOf(runCatching { bridge.browserToolsEnabled() }.getOrDefault(false)) }
+    var tools by remember { mutableStateOf(runCatching { bridge.toolNames().size }.getOrDefault(0)) }
+    var probe by remember { mutableStateOf<String?>(null) }
+    var probed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    ScreenScaffold("Browser", AccentSlate, onMenu) {
+        Card(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            KitText(
+                if (enabled) "Browser tools are on" else "Browser tools are off",
+                if (enabled) AccentGreen else TextMuted, 15, FontWeight.Bold
+            )
+            KitText(
+                "$tools tools in the model's list" + if (enabled) " (browser group included)" else " (browser group excluded)",
+                TextMuted, 12, FontWeight.Medium
+            )
+            KitText(
+                if (bridge.browserAttached()) "Engine attached" else "No engine attached",
+                TextMuted, 12, FontWeight.Medium
+            )
+            val why = runtime.lastError
+            if (why.isNotEmpty()) KitText(why, Danger, 12, FontWeight.Medium)
+        }
+        SectionLabel("DEVICE CHECK", AccentSlate)
+        Card(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            KitText(
+                "Creates the WebView, opens the devtools socket and asks it one question. " +
+                    "If this fails, the tools would fail on every call, so they stay off.",
+                TextMuted, 12, FontWeight.Medium
+            )
+            val answer = probe
+            if (answer != null) KitText(answer, if (probed) AccentGreen else Danger, 12, FontWeight.Medium)
+            val failure = error
+            if (failure != null) KitText(failure, Danger, 12, FontWeight.Medium)
+            OutlineButton(
+                if (busy) "Checking…" else "Check this device",
+                AccentSlate,
+                tag = "browser/probe"
+            ) {
+                if (busy) return@OutlineButton
+                busy = true
+                error = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { bridge.browserProbe() }
+                    }
+                    result.onSuccess { caps ->
+                        probed = caps.cdp
+                        probe = if (caps.cdp) {
+                            "CDP answered · WebView ${caps.webviewVersion.ifEmpty { "unknown" }} · " +
+                                "${caps.domains.size} domains"
+                        } else {
+                            caps.notes.firstOrNull() ?: "the devtools endpoint did not answer"
+                        }
+                    }.onFailure {
+                        probed = false
+                        probe = null
+                        error = it.message ?: it::class.simpleName ?: "the probe failed"
+                    }
+                    busy = false
+                }
+            }
+            FilledButton(
+                if (enabled) "Turn browser tools off" else "Turn browser tools on",
+                if (enabled) Danger else AccentGreen,
+                tag = "browser/toggle"
+            ) {
+                if (busy) return@FilledButton
+                if (!enabled && !probed) {
+                    error = "Run the device check first: an engine that cannot answer would fail every call."
+                    return@FilledButton
+                }
+                busy = true
+                error = null
+                scope.launch {
+                    val wanted = !enabled
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching { bridge.setBrowserToolsEnabled(wanted) }
+                    }
+                    saved.onSuccess {
+                        enabled = wanted
+                        tools = runCatching { bridge.toolNames().size }.getOrDefault(tools)
+                    }.onFailure {
+                        error = it.message ?: it::class.simpleName ?: "the change did not apply"
+                    }
+                    busy = false
+                }
+            }
         }
     }
 }

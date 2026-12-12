@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.3 (versionCode 60300) — the browser tools become opt-in
+
+- **The five `browser_*` tools are no longer in the tool list by default.**
+  0.6.2 put them in front of every model on every phone at boot. A device where
+  the WebView misbehaves can take the process with it, and five tools are not
+  worth a crash mid-chat. The group is now off until Settings → Browser runs
+  the device check (create the WebView, open the devtools socket, answer a CDP
+  command) and the user turns it on. Everything else — 28 builtins, the same
+  prompt as 0.6.1 — is unchanged.
+- **`browserToolsEnabled` / `setBrowserToolsEnabled` / `toolNames` on the
+  bridge.** The flag lives in the `kv` table (`browser.tools_enabled`), is read
+  when the session is built, and a toggle rebuilds the core so the menu
+  matches without a relaunch.
+- **A failed attach can no longer kill the app.** `BrowserRuntime.attach` and
+  the boot call site are wrapped: a device that cannot register the callback
+  keeps its 28 builtins and records why in `lastError`, which the new Settings
+  row shows.
+- **Settings → Browser** shows the tool count, the engine state, the last
+  engine error, and the probe result (CDP, WebView version, domains). "Turn
+  browser tools on" refuses until the probe has answered.
+
+
 ## 0.6.2 (versionCode 60200) — the browser becomes a tool
 
 - **Five browser tools, through the same pipeline as every other tool.**

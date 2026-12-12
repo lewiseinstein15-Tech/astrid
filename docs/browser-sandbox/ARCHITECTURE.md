@@ -508,6 +508,16 @@ go through `dispatch()` like everything else, and a turn can answer a question
 from a real page. That is built. P2 (perception quality), P3 (identity) and the
 rest are not.
 
+**The group is opt-in, and that is part of the design now.** 0.6.2 attached a
+host at boot and put the five tools in every model's menu on every device,
+which turned an unproven engine into a crash risk in the middle of a chat: a
+WebView that fails fails natively, and the tool list is not worth a process
+death. Since 0.6.3 the FFI passes the host to the session only when
+`browser.tools_enabled` is set, and the only thing that sets it is Settings →
+Browser after `browser_probe()` has answered on that device. Attaching is not
+consent; a probe is. That also makes P0's device check a real, reachable button
+instead of a test that only ever ran against a fake.
+
 **Two verbs were added to the seam.** `observe(session)` reads the page that is
 already open without navigating — a repeat observe must not reload, because a
 reload can resubmit a form — and `close(session)` drops the session's cookies,

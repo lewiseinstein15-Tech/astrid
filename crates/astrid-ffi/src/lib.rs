@@ -731,6 +731,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 const PROVIDER_KV: &str = "provider.cfg";
 const ACTIVE_SESSION_KV: &str = "chat.active_session";
 const LADDER_KV: &str = "ladder.order";
+/// Whether the browser group is in the tool list. Off until the engine has
+/// proved itself on THIS device: a WebView that misbehaves takes the process
+/// with it, and five tools are not worth a crash in the middle of a chat.
+const BROWSER_KV: &str = "browser.tools_enabled";
 
 /// The effective ladder order: the saved order (Settings > Providers reorder)
 /// wins; otherwise the built-in keyless rungs first, then the user's rung.
@@ -970,6 +974,46 @@ impl Bridge {
     pub fn attach_browser_host(&self, host: Box<dyn browser::BrowserHostCallback>) {
         let installed = browser::install(host);
         *self.browser.lock().unwrap_or_else(|e| e.into_inner()) = Some(installed);
+    }
+
+    /// Whether the five `browser_*` tools are in the model's tool list.
+    /// Default false: attaching a host is not the same as trusting it.
+    pub fn browser_tools_enabled(&self) -> bool {
+        self.store
+            .as_ref()
+            .and_then(|s| map_store(s.kv_get(BROWSER_KV)).ok().flatten())
+            .map(|v| v == "true")
+            .unwrap_or(false)
+    }
+
+    /// Turn the browser group on or off and rebuild the core so the tool list
+    /// matches without a relaunch. Enabling is the caller's claim that
+    /// `browser_probe()` answered on this device.
+    pub fn set_browser_tools_enabled(&self, enabled: bool) -> Result<(), BridgeError> {
+        let store = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        map_store(store.kv_set(BROWSER_KV, if enabled { "true" } else { "false" }))?;
+        self.append_event(
+            "browser.tools".into(),
+            if enabled { "enabled".into() } else { "disabled".into() },
+        )?;
+        let dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match dir {
+            Some(dir) => self.attach_core(dir),
+            None => Ok(()),
+        }
+    }
+
+    /// The names of the tools the model will actually see, in menu order.
+    pub fn tool_names(&self) -> Vec<String> {
+        let guard = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|core| core.session.registry.names())
+            .unwrap_or_default()
     }
 
     /// Whether a browser engine is attached to this bridge.
@@ -2711,14 +2755,18 @@ impl Bridge {
         let sandbox = data_dir.join("agent-sandbox");
         std::fs::create_dir_all(&sandbox)
             .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
-        // The browser engine, when the app attached one at boot. Read before
-        // the session is built so the registry carries the browser tools; a
-        // rebuild (provider change) picks it up again the same way.
-        let browser = self
-            .browser
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        // The browser engine, when the app attached one at boot AND the user
+        // enabled the group. Read before the session is built so the registry
+        // carries the browser tools; a rebuild (provider change, toggle) picks
+        // it up again the same way.
+        let browser = if self.browser_tools_enabled() {
+            self.browser
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            None
+        };
         let (session, events) = rt.block_on(Session::new_with_browser(
             cfg,
             sandbox.clone(),
@@ -2898,6 +2946,106 @@ mod stream_ring_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that answers nothing: enough to prove the group is registered.
+    struct NullHost;
+
+    impl crate::browser::BrowserHostCallback for NullHost {
+        fn open(
+            &self,
+            _session: String,
+            _url: String,
+            _wait_ms: u64,
+        ) -> std::result::Result<crate::browser::BrowserPage, crate::browser::BrowserFfiError> {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+
+        fn observe(
+            &self,
+            _session: String,
+        ) -> std::result::Result<crate::browser::BrowserPage, crate::browser::BrowserFfiError> {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+
+        fn close(&self, _session: String) -> std::result::Result<(), crate::browser::BrowserFfiError> {
+            Ok(())
+        }
+
+        fn evaluate(
+            &self,
+            _session: String,
+            _script: String,
+        ) -> std::result::Result<crate::browser::BrowserEval, crate::browser::BrowserFfiError> {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+
+        fn click(
+            &self,
+            _session: String,
+            _x: f64,
+            _y: f64,
+        ) -> std::result::Result<crate::browser::BrowserAct, crate::browser::BrowserFfiError> {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+
+        fn screenshot(
+            &self,
+            _session: String,
+        ) -> std::result::Result<crate::browser::BrowserFrame, crate::browser::BrowserFfiError> {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+
+        fn probe(
+            &self,
+        ) -> std::result::Result<crate::browser::BrowserCapabilities, crate::browser::BrowserFfiError>
+        {
+            Err(crate::browser::BrowserFfiError::Unavailable {
+                reason: "null host".into(),
+            })
+        }
+    }
+
+    /// The browser group is opt-in: an engine that has not answered on this
+    /// device must not put five tools in front of the model. A host attached
+    /// at boot is not consent, and a crash in the engine must not be able to
+    /// take chat with it.
+    #[test]
+    fn browser_tools_are_off_until_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+        b.attach_browser_host(Box::new(NullHost));
+        assert!(b.browser_attached());
+        assert!(!b.browser_tools_enabled());
+        assert_eq!(b.tool_names().len(), 28);
+        assert!(!b.tool_names().iter().any(|n| n.starts_with("browser_")));
+
+        b.set_browser_tools_enabled(true).unwrap();
+        assert!(b.browser_tools_enabled());
+        let names = b.tool_names();
+        assert_eq!(names.len(), 33);
+        assert!(names.contains(&"browser_open".to_string()));
+        assert!(names.contains(&"browser_observe".to_string()));
+        assert!(names.contains(&"browser_act".to_string()));
+        assert!(names.contains(&"browser_screenshot".to_string()));
+        assert!(names.contains(&"browser_close".to_string()));
+
+        b.set_browser_tools_enabled(false).unwrap();
+        assert_eq!(b.tool_names().len(), 28);
+    }
 
     /// A failed switch must not become the backend: before this, saving an
     /// unreachable server left every later turn failing on connect while the

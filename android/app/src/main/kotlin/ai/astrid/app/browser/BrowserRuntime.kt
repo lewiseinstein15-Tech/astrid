@@ -48,10 +48,15 @@ object BrowserRuntime : BrowserHostCallback {
      * device that never browses never pays for one. An engine that fails to
      * start is recorded in [lastError] and answered per call.
      */
-    fun attach(bridge: Bridge, context: Context): Boolean {
+    fun attach(bridge: Bridge, context: Context): Boolean = try {
         appContext = context.applicationContext
         bridge.attachBrowserHost(this)
-        return true
+        true
+    } catch (e: Throwable) {
+        // A failed attach must cost the browser group, never the app: chat
+        // runs on the 28 builtins and the row in Settings says why.
+        lastError = "attach failed: ${e.javaClass.simpleName}: ${e.message}"
+        false
     }
 
     fun ensure(context: Context): Boolean {

@@ -50,6 +50,7 @@ enum class Screen(val title: String, val accent: Color) {
     Settings("Settings", AccentSlate),
     Backend("Backend", AccentSlate),
     Capabilities("Capabilities", AccentSlate),
+    Browser("Browser", AccentSlate),
     Providers("Providers", AccentSlate),
     ApprovalRules("Approvals", AccentSlate),
     About("About", AccentSlate),
@@ -159,6 +160,7 @@ fun AstridApp(bridge: Bridge) {
             )
             Screen.Backend -> BackendScreen(bridge, onMenu = { drawerOpen = true })
             Screen.Capabilities -> CapabilitiesScreen(bridge, onMenu = { drawerOpen = true })
+            Screen.Browser -> BrowserScreen(bridge, onMenu = { drawerOpen = true })
             Screen.Providers -> ProvidersScreen(bridge, onMenu = { drawerOpen = true })
             Screen.ApprovalRules -> ApprovalRulesScreen(bridge, onMenu = { drawerOpen = true })
             Screen.About -> AboutScreen(bridge, onMenu = { drawerOpen = true })

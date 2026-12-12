@@ -56,11 +56,12 @@ object AstridBridge {
         )
         instance = bridge
         // Hand the core a browser host before the first turn builds its tool
-        // registry. The attach is lazy: no WebView exists until a browser_*
-        // tool is actually called. Tests pass no context and get the 28
-        // builtins without a browser group.
+        // registry. The attach is lazy (no WebView until a browser_* call) and
+        // never fatal: a device where the callback cannot be registered keeps
+        // its 28 builtins and loses only the browser group. The tools
+        // themselves stay off until Settings proves the engine on this device.
         if (context != null) {
-            ai.astrid.app.browser.BrowserRuntime.attach(bridge, context)
+            runCatching { ai.astrid.app.browser.BrowserRuntime.attach(bridge, context) }
         }
     }
 }

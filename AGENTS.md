@@ -69,9 +69,14 @@
   `builtin/meta.rs`'s capability report (`Tools (28)`).
 - The browser group is the one exception: `with_builtins_and_browser(host)`
   adds `browser_open/observe/act/screenshot/close` only when a `BrowserHost`
-  is attached (33 on the phone, 28 in the TUI). Session::new_with_browser is
-  the constructor the FFI uses; plain `Session::new` stays host-free. A test
-  in `registry.rs` pins both counts and the five risk classes.
+  is attached. A test in `registry.rs` pins both counts and the five risk
+  classes. Session::new_with_browser is the constructor the FFI uses; plain
+  `Session::new` stays host-free.
+- The FFI passes the host to the session only when `browser.tools_enabled`
+  (kv) is true — attaching is not consent. The flag defaults off because a
+  WebView that fails takes the process down natively; Settings → Browser runs
+  `browser_probe()` (the P0 device check) and only then offers the toggle.
+  `tool_names()` on the bridge is the honest count (28 vs 33).
 
 - Native lib + bindings: the release profile sets `strip = true`, which also
   strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:

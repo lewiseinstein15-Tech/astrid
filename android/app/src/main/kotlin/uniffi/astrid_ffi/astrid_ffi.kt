@@ -763,6 +763,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_browser_screenshot(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_browser_tools_enabled(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_capabilities(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_chat_sessions(
@@ -847,6 +849,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_send_message_with_files(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_set_browser_tools_enabled(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_connector(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_set_github_token(
@@ -866,6 +870,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_stop_turn(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_tasks(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_tool_names(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_uploads(
     ): Int
@@ -958,6 +964,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_browser_screenshot(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_browser_tools_enabled(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_astrid_ffi_fn_method_bridge_capabilities(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_chat_sessions(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1042,6 +1050,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_send_message_with_files(`ptr`: Long,`text`: RustBuffer.ByValue,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_set_browser_tools_enabled(`ptr`: Long,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_set_connector(`ptr`: Long,`id`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_set_github_token(`ptr`: Long,`token`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1061,6 +1071,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_stop_turn(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_tasks(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_tool_names(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_uploads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1234,6 +1246,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_screenshot() and 0xFFFF) != 47150) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_browser_tools_enabled() and 0xFFFF) != 17422) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_capabilities() and 0xFFFF) != 54710) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1360,6 +1375,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_send_message_with_files() and 0xFFFF) != 62342) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_browser_tools_enabled() and 0xFFFF) != 7666) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_set_connector() and 0xFFFF) != 59041) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1388,6 +1406,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_tasks() and 0xFFFF) != 38795) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_tool_names() and 0xFFFF) != 45792) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_uploads() and 0xFFFF) != 22970) {
@@ -1982,6 +2003,12 @@ public interface BridgeInterface {
     fun `browserScreenshot`(): BrowserFrame
     
     /**
+     * Whether the five `browser_*` tools are in the model's tool list.
+     * Default false: attaching a host is not the same as trusting it.
+     */
+    fun `browserToolsEnabled`(): kotlin.Boolean
+    
+    /**
      * Build 1 (radar-K): the capability registry, synced from the core at
      * boot and persisted. Statuses are docs/audit.md truths — the app
      * renders built, partial, minimal AND absent rows.
@@ -2186,6 +2213,13 @@ public interface BridgeInterface {
      */
     fun `sendMessageWithFiles`(`text`: kotlin.String, `paths`: List<kotlin.String>): TurnReply
     
+    /**
+     * Turn the browser group on or off and rebuild the core so the tool list
+     * matches without a relaunch. Enabling is the caller's claim that
+     * `browser_probe()` answered on this device.
+     */
+    fun `setBrowserToolsEnabled`(`enabled`: kotlin.Boolean)
+    
     fun `setConnector`(`id`: kotlin.String, `state`: kotlin.String)
     
     /**
@@ -2240,6 +2274,11 @@ public interface BridgeInterface {
     fun `stopTurn`()
     
     fun `tasks`(): List<TaskRecord>
+    
+    /**
+     * The names of the tools the model will actually see, in menu order.
+     */
+    fun `toolNames`(): List<kotlin.String>
     
     fun `uploads`(): List<UploadRecord>
     
@@ -2617,6 +2656,23 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCallWithError(BrowserFfiException) { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_screenshot(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the five `browser_*` tools are in the model's tool list.
+     * Default false: attaching a host is not the same as trusting it.
+     */override fun `browserToolsEnabled`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_browser_tools_enabled(
         it,
         _status)
 }
@@ -3356,6 +3412,25 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
 
     
+    /**
+     * Turn the browser group on or off and rebuild the core so the tool list
+     * matches without a relaunch. Enabling is the caller's claim that
+     * `browser_probe()` answered on this device.
+     */
+    @Throws(BridgeException::class)override fun `setBrowserToolsEnabled`(`enabled`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_set_browser_tools_enabled(
+        it,
+        
+        FfiConverterBoolean.lower(`enabled`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(BridgeException::class)override fun `setConnector`(`id`: kotlin.String, `state`: kotlin.String)
         = 
     callWithHandle {
@@ -3532,6 +3607,22 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCallWithError(BridgeException) { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_tasks(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The names of the tools the model will actually see, in menu order.
+     */override fun `toolNames`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_tool_names(
         it,
         _status)
 }
