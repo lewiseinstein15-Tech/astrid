@@ -654,41 +654,53 @@ internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod0 : com.sun.j
     fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`url`: RustBuffer.ByValue,`waitMs`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`script`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`x`: Double,`y`: Double,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod3 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`script`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`x`: Double,`y`: Double,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod5 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceBrowserHostCallbackMethod6 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "open", "evaluate", "click", "screenshot", "probe")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "open", "observe", "close", "evaluate", "click", "screenshot", "probe")
 internal open class UniffiVTableCallbackInterfaceBrowserHostCallback(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `open`: UniffiCallbackInterfaceBrowserHostCallbackMethod0? = null,
-    @JvmField internal var `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
-    @JvmField internal var `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
-    @JvmField internal var `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
-    @JvmField internal var `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
+    @JvmField internal var `observe`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
+    @JvmField internal var `close`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
+    @JvmField internal var `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
+    @JvmField internal var `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
+    @JvmField internal var `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod5? = null,
+    @JvmField internal var `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod6? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
         `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `open`: UniffiCallbackInterfaceBrowserHostCallbackMethod0? = null,
-        `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
-        `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
-        `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
-        `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
-    ): UniffiVTableCallbackInterfaceBrowserHostCallback(`uniffiFree`,`uniffiClone`,`open`,`evaluate`,`click`,`screenshot`,`probe`,), Structure.ByValue
+        `observe`: UniffiCallbackInterfaceBrowserHostCallbackMethod1? = null,
+        `close`: UniffiCallbackInterfaceBrowserHostCallbackMethod2? = null,
+        `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod3? = null,
+        `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod4? = null,
+        `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod5? = null,
+        `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod6? = null,
+    ): UniffiVTableCallbackInterfaceBrowserHostCallback(`uniffiFree`,`uniffiClone`,`open`,`observe`,`close`,`evaluate`,`click`,`screenshot`,`probe`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceBrowserHostCallback) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `open` = other.`open`
+        `observe` = other.`observe`
+        `close` = other.`close`
         `evaluate` = other.`evaluate`
         `click` = other.`click`
         `screenshot` = other.`screenshot`
@@ -870,6 +882,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_constructor_bridge_with_store(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_open(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_observe(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_close(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_browserhostcallback_evaluate(
     ): Int
@@ -1398,16 +1414,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_open() and 0xFFFF) != 37579) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_evaluate() and 0xFFFF) != 20808) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_observe() and 0xFFFF) != 17111) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_click() and 0xFFFF) != 39691) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_close() and 0xFFFF) != 6949) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_screenshot() and 0xFFFF) != 54730) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_evaluate() and 0xFFFF) != 55826) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_probe() and 0xFFFF) != 46172) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_click() and 0xFFFF) != 63110) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_screenshot() and 0xFFFF) != 21119) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_browserhostcallback_probe() and 0xFFFF) != 22489) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -5732,6 +5754,10 @@ public interface BrowserHostCallback {
     
     fun `open`(`session`: kotlin.String, `url`: kotlin.String, `waitMs`: kotlin.ULong): BrowserPage
     
+    fun `observe`(`session`: kotlin.String): BrowserPage
+    
+    fun `close`(`session`: kotlin.String)
+    
     fun `evaluate`(`session`: kotlin.String, `script`: kotlin.String): BrowserEval
     
     fun `click`(`session`: kotlin.String, `x`: kotlin.Double, `y`: kotlin.Double): BrowserAct
@@ -5766,7 +5792,41 @@ internal object uniffiCallbackInterfaceBrowserHostCallback {
             )
         }
     }
-    internal object `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod1 {
+    internal object `observe`: UniffiCallbackInterfaceBrowserHostCallbackMethod1 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`observe`(
+                    FfiConverterString.lift(`session`),
+                )
+            }
+            val writeReturn = { value: BrowserPage -> uniffiOutReturn.setValue(FfiConverterTypeBrowserPage.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `close`: UniffiCallbackInterfaceBrowserHostCallbackMethod2 {
+        override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`close`(
+                    FfiConverterString.lift(`session`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: BrowserFfiException -> FfiConverterTypeBrowserFfiError.lower(e) }
+            )
+        }
+    }
+    internal object `evaluate`: UniffiCallbackInterfaceBrowserHostCallbackMethod3 {
         override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`script`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -5784,7 +5844,7 @@ internal object uniffiCallbackInterfaceBrowserHostCallback {
             )
         }
     }
-    internal object `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod2 {
+    internal object `click`: UniffiCallbackInterfaceBrowserHostCallbackMethod4 {
         override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`x`: Double,`y`: Double,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -5803,7 +5863,7 @@ internal object uniffiCallbackInterfaceBrowserHostCallback {
             )
         }
     }
-    internal object `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod3 {
+    internal object `screenshot`: UniffiCallbackInterfaceBrowserHostCallbackMethod5 {
         override fun callback(`uniffiHandle`: Long,`session`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -5820,7 +5880,7 @@ internal object uniffiCallbackInterfaceBrowserHostCallback {
             )
         }
     }
-    internal object `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod4 {
+    internal object `probe`: UniffiCallbackInterfaceBrowserHostCallbackMethod6 {
         override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeBrowserHostCallback.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -5853,6 +5913,8 @@ internal object uniffiCallbackInterfaceBrowserHostCallback {
         uniffiFree,
         uniffiClone,
         `open`,
+        `observe`,
+        `close`,
         `evaluate`,
         `click`,
         `screenshot`,

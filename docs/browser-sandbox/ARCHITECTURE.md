@@ -1,9 +1,9 @@
 # Astrid Browser Sandbox — architecture (for approval)
 
-Status: **approved, P0 built.** §1 is what Mika actually does (read from its
-source, not its README). §2 is the design. §11 is the decision list (approved
-as written). §12 records exactly what exists now, what deviates, and what is
-still unproven until a device runs the test.
+Status: **approved, P0 and P1 built.** §1 is what Mika actually does (read
+from its source, not its README). §2 is the design. §11 is the decision list
+(approved as written). §12 and §13 record exactly what exists now, what
+deviates, and what is still unproven until a device runs the test.
 
 ---
 
@@ -498,3 +498,83 @@ cargo test -p astrid-core -p astrid-ffi
 cd android && ./gradlew :app:testDebugUnitTest
 ./gradlew connectedDebugAndroidTest --tests '*BrowserEngineDeviceTest*'   # needs a device
 ```
+
+---
+
+## 13. P1 — what exists now
+
+P1 was "the skeleton through the pipeline": the verbs become tools, the tools
+go through `dispatch()` like everything else, and a turn can answer a question
+from a real page. That is built. P2 (perception quality), P3 (identity) and the
+rest are not.
+
+**Two verbs were added to the seam.** `observe(session)` reads the page that is
+already open without navigating — a repeat observe must not reload, because a
+reload can resubmit a form — and `close(session)` drops the session's cookies,
+storage and page. Both crossed the whole seam: `BrowserHost`, the UniFFI
+callback interface (bindings regenerated), `CallbackHost`, and the Kotlin
+runtime.
+
+**Five tools, in `crates/astrid-tools/src/builtin/browser.rs`:**
+
+| Tool | Risk | Auto | What it does |
+|---|---|---|---|
+| `browser_open` | `External` | allow | navigates, returns title, text and numbered clickable elements with coordinates |
+| `browser_observe` | `Safe` | allow | re-reads the open page; no navigation, no reload |
+| `browser_screenshot` | `Medium` | allow | PNG into `data_dir/browser-shots/`, returns the path |
+| `browser_act` | `Write` | **ask** | clicks at (x, y); returns `navigated` / `changed` / `no_effect` |
+| `browser_close` | `Medium` | allow | closes the session |
+
+Two deviations from §2.4, both deliberate:
+
+1. **`browser_observe` is `Safe`, not `External`.** It issues no request; the
+   egress happened at `browser_open`. A read-only profile should be able to
+   look at a page it is already on.
+2. **`browser_act` is `Write` for every click.** §2.4 assumes perception
+   carries an accessible name, so `classify_irreversible` can spare the user a
+   prompt on a harmless link. P1 refs are a tag, a label and a coordinate; the
+   label is not trustworthy enough to decide "this is not a purchase". Until
+   P2 fuses the AX tree, the whole verb asks. That is one extra tap per click,
+   not a wrong one.
+
+**Refs are numbered coordinates, not `@e1` handles.** `browser_open` and
+`browser_observe` run one fixed, read-only script (`REFS_SCRIPT`) through
+`evaluate` and list up to 40 controls as `[3] a "More information…" @ (180,
+322)`. The script is Astrid's own constant, never model input, so listing refs
+does not open the `browser_eval` surface. If the page refuses the script, the
+text still comes back and the refs section is simply absent — perception is an
+extra, not the point of the call.
+
+**Registration is conditional.** `ToolRegistry::with_builtins_and_browser(host)`
+adds the five tools only when a `BrowserHost` is attached. The TUI and the
+device whose WebView refused the socket still report 28 tools; the Android app
+reports 33. A capability that cannot be served must not appear in the menu.
+
+**Boot is cheap.** `BrowserRuntime.attach(bridge, context)` stores the app
+context and hands the bridge a callback; no WebView exists until the first
+browser call (`ensure()`), and a device that never browses never pays for one.
+`AstridBridge.init` attaches whenever it is given a context (the app does; the
+unit tests do not), and `attach_core` re-reads the attached host on every
+rebuild, so changing providers does not lose the tools.
+
+**Tests.** 36 in `astrid-core`, 35 in `astrid-ffi`, 97 in `astrid-tools` (11
+new), 67 in `astrid` (1 new), all green.
+
+- `astrid-tools` unit tests: rendering (title, text, refs), a refused
+  `http://127.0.0.1` never reaching the engine, observe surviving a page that
+  refuses the refs script, both coordinates required, the screenshot landing in
+  the sandbox with `\x89PNG`, close naming its session.
+- `astrid-tools` pipeline tests: `browser_open` through `dispatch()` pairs
+  started/completed and records risk `External`; `browser_act` raises exactly
+  one approval and only then reaches the engine; a denied `browser_act` never
+  reaches it.
+- `astrid` turn test: a mocked model calls `browser_open` on
+  `https://example.com/`, the engine is asked for exactly that URL, the tool
+  result carries `Example Domain`, and the receipt says `External`. This is
+  the P1 acceptance, with the model and the engine both faked and the pipeline
+  real.
+
+**Still unproven.** Whether the WebView's CDP surface answers `observe` on a
+real ROM (P0's probe risk is unchanged), and whether a model on a real device
+picks `browser_open` over `web_fetch` for a page that needs JavaScript. The
+turn test proves the wiring, not the model's judgement.

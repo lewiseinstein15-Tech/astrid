@@ -119,6 +119,24 @@ class WebViewHost(
         settings.setGeolocationEnabled(false)
     }
 
+    /**
+     * Drop what the session accumulated: cookies, web storage, cache, history,
+     * and the page itself. The engine survives; the next open starts clean.
+     */
+    fun clear() {
+        runCatching {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.CookieManager.getInstance().flush()
+        }
+        runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+        runCatching {
+            webView?.clearCache(true)
+            webView?.clearHistory()
+            webView?.clearFormData()
+            webView?.loadUrl("about:blank")
+        }
+    }
+
     override fun close() {
         runCatching { presentation?.dismiss() }
         presentation = null

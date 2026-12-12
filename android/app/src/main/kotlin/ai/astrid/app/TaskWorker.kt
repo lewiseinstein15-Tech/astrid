@@ -14,7 +14,7 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val name = inputData.getString(KEY_TASK_NAME) ?: return Result.failure()
         return try {
-            AstridBridge.init(applicationContext.filesDir)
+            AstridBridge.init(applicationContext.filesDir, applicationContext)
             AstridBridge.bridge.appendEvent("schedule.fired", name)
             Result.success()
         } catch (t: Throwable) {

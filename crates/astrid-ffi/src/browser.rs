@@ -159,6 +159,8 @@ impl From<BrowserCapabilities> for CapabilityMatrix {
 #[uniffi::export(callback_interface)]
 pub trait BrowserHostCallback: Send + Sync {
     fn open(&self, session: String, url: String, wait_ms: u64) -> Result<BrowserPage, BrowserFfiError>;
+    fn observe(&self, session: String) -> Result<BrowserPage, BrowserFfiError>;
+    fn close(&self, session: String) -> Result<(), BrowserFfiError>;
     fn evaluate(&self, session: String, script: String) -> Result<BrowserEval, BrowserFfiError>;
     fn click(&self, session: String, x: f64, y: f64) -> Result<BrowserAct, BrowserFfiError>;
     fn screenshot(&self, session: String) -> Result<BrowserFrame, BrowserFfiError>;
@@ -188,6 +190,20 @@ impl BrowserHost for CallbackHost {
             .open(req.session.clone(), req.url.clone(), req.wait_ms)
             .map_err(BrowserError::from)?;
         Ok(page.into())
+    }
+
+    fn observe(&self, session: &str) -> Result<PageSnapshot, BrowserError> {
+        let page = self
+            .inner
+            .observe(session.to_string())
+            .map_err(BrowserError::from)?;
+        Ok(page.into())
+    }
+
+    fn close(&self, session: &str) -> Result<(), BrowserError> {
+        self.inner
+            .close(session.to_string())
+            .map_err(BrowserError::from)
     }
 
     fn evaluate(&self, req: &EvalRequest) -> Result<EvalOutcome, BrowserError> {
@@ -307,7 +323,7 @@ mod tests {
     impl BrowserHostCallback for FakeHost {
         fn open(
             &self,
-            session: String,
+            _session: String,
             url: String,
             _wait_ms: u64,
         ) -> Result<BrowserPage, BrowserFfiError> {
@@ -322,6 +338,23 @@ mod tests {
                 settled: true,
                 elapsed_ms: 42,
             })
+        }
+
+        fn observe(&self, _session: String) -> Result<BrowserPage, BrowserFfiError> {
+            Ok(BrowserPage {
+                url: "https://example.com/".into(),
+                title: "Example".into(),
+                text: "hello".into(),
+                elements: 3,
+                frame_png: None,
+                control_plane: "cdp".into(),
+                settled: true,
+                elapsed_ms: 1,
+            })
+        }
+
+        fn close(&self, _session: String) -> Result<(), BrowserFfiError> {
+            Ok(())
         }
 
         fn evaluate(

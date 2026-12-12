@@ -2711,10 +2711,19 @@ impl Bridge {
         let sandbox = data_dir.join("agent-sandbox");
         std::fs::create_dir_all(&sandbox)
             .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
-        let (session, events) = rt.block_on(Session::new(
+        // The browser engine, when the app attached one at boot. Read before
+        // the session is built so the registry carries the browser tools; a
+        // rebuild (provider change) picks it up again the same way.
+        let browser = self
+            .browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (session, events) = rt.block_on(Session::new_with_browser(
             cfg,
             sandbox.clone(),
             None, // live approvals: the popup / notification answers
+            browser,
         ))
         .map_err(|e| BridgeError::Io { msg: e.to_string() })?;
 

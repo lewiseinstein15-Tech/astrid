@@ -38,9 +38,18 @@ object BrowserRuntime : BrowserHostCallback {
     var lastError: String = ""
         private set
 
-    /** Create the engine if needed and attach it to the bridge. */
+    /** The app context, kept for the lazy engine. Null until [attach]. */
+    @Volatile
+    private var appContext: Context? = null
+
+    /**
+     * Hand the bridge a host without starting a WebView. Boot must stay cheap:
+     * the engine is created by [ensure] on the first call that needs it, and a
+     * device that never browses never pays for one. An engine that fails to
+     * start is recorded in [lastError] and answered per call.
+     */
     fun attach(bridge: Bridge, context: Context): Boolean {
-        if (!ensure(context)) return false
+        appContext = context.applicationContext
         bridge.attachBrowserHost(this)
         return true
     }
@@ -110,6 +119,32 @@ object BrowserRuntime : BrowserHostCallback {
         }
     }
 
+    override fun observe(session: String): BrowserPage {
+        val e = require()
+        return guard("observe") {
+            val page = e.observe()
+            BrowserPage(
+                url = page.url,
+                title = page.title,
+                text = page.text,
+                elements = page.elements.coerceAtLeast(0).toUInt(),
+                framePng = null,
+                controlPlane = "cdp",
+                settled = page.settled,
+                elapsedMs = page.elapsedMs.coerceAtLeast(0).toULong(),
+            )
+        }
+    }
+
+    override fun close(session: String) {
+        val e = require()
+        guard("close") {
+            e.close()
+            val view = host
+            if (view != null) onMain { view.clear() }
+        }
+    }
+
     override fun evaluate(session: String, script: String): BrowserEval {
         val e = require()
         return guard("evaluate") {
@@ -136,10 +171,7 @@ object BrowserRuntime : BrowserHostCallback {
     }
 
     override fun probe(): BrowserCapabilities {
-        val e = engine
-            ?: throw BrowserFfiException.Unavailable(
-                lastError.ifEmpty { "no browser runtime is attached" }
-            )
+        val e = require()
         return guard("probe") {
             val caps = e.probe()
             BrowserCapabilities(
@@ -152,10 +184,19 @@ object BrowserRuntime : BrowserHostCallback {
         }
     }
 
-    private fun require(): BrowserEngine =
-        engine ?: throw BrowserFfiException.Unavailable(
+    /** The engine, starting it on first use. */
+    private fun require(): BrowserEngine {
+        val ctx = appContext
+            ?: throw BrowserFfiException.Unavailable("no browser runtime is attached")
+        if (!ensure(ctx)) {
+            throw BrowserFfiException.Unavailable(
+                lastError.ifEmpty { "no browser runtime is attached" }
+            )
+        }
+        return engine ?: throw BrowserFfiException.Unavailable(
             lastError.ifEmpty { "no browser runtime is attached" }
         )
+    }
 
     private inline fun <T> guard(op: String, block: () -> T): T = try {
         block()

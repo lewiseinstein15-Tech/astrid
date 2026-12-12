@@ -99,6 +99,19 @@ impl Session {
         confinement_root: std::path::PathBuf,
         headless: Option<HeadlessApproval>,
     ) -> astrid_core::Result<(Arc<Self>, broadcast::Receiver<Event>)> {
+        Self::new_with_browser(cfg, confinement_root, headless, None).await
+    }
+
+    /// Build a session whose tool registry includes the browser group when an
+    /// engine is attached. Without a host the five `browser_*` tools are not
+    /// registered at all: a capability that cannot be served must not appear
+    /// in the tool list (docs/browser-sandbox/ARCHITECTURE.md §9, P1).
+    pub async fn new_with_browser(
+        cfg: astrid_core::AstridConfig,
+        confinement_root: std::path::PathBuf,
+        headless: Option<HeadlessApproval>,
+        browser: Option<Arc<dyn astrid_core::browser::BrowserHost>>,
+    ) -> astrid_core::Result<(Arc<Self>, broadcast::Receiver<Event>)> {
         let data_dir = cfg.effective_data_dir();
         std::fs::create_dir_all(&data_dir)?;
         let session_id = new_id("sess");
@@ -113,7 +126,7 @@ impl Session {
         let roster = Roster::bundled();
         let hooks = Arc::new(HookRegistry::load(&data_dir)?);
 
-        let mut registry = Arc::new(ToolRegistry::with_builtins());
+        let mut registry = Arc::new(ToolRegistry::with_builtins_and_browser(browser));
         // Safety: single-threaded construction before the registry is shared.
         let reg_mut = Arc::get_mut(&mut registry)
             .expect("registry not yet shared");
@@ -1384,8 +1397,94 @@ mod tests {
         format!("{{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}")
     }
 
+    /// A browser engine that answers from memory: the turn test proves the
+    /// session reaches it, not that a WebView works.
+    struct TurnFakeBrowser {
+        opened: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl astrid_core::browser::BrowserHost for TurnFakeBrowser {
+        fn open(
+            &self,
+            r: &astrid_core::browser::OpenRequest,
+        ) -> std::result::Result<
+            astrid_core::browser::PageSnapshot,
+            astrid_core::browser::BrowserError,
+        > {
+            self.opened.lock().unwrap().push(r.url.clone());
+            Ok(astrid_core::browser::PageSnapshot {
+                url: r.url.clone(),
+                title: "Example Domain".into(),
+                text: "This domain is for use in illustrative examples.".into(),
+                elements: 1,
+                frame_png: None,
+                control_plane: astrid_core::browser::ControlPlane::Cdp,
+                settled: true,
+                elapsed_ms: 80,
+            })
+        }
+        fn observe(
+            &self,
+            _s: &str,
+        ) -> std::result::Result<
+            astrid_core::browser::PageSnapshot,
+            astrid_core::browser::BrowserError,
+        > {
+            Err(astrid_core::browser::BrowserError::Unavailable("not opened".into()))
+        }
+        fn close(&self, _s: &str) -> std::result::Result<(), astrid_core::browser::BrowserError> {
+            Ok(())
+        }
+        fn evaluate(
+            &self,
+            _r: &astrid_core::browser::EvalRequest,
+        ) -> std::result::Result<
+            astrid_core::browser::EvalOutcome,
+            astrid_core::browser::BrowserError,
+        > {
+            Ok(astrid_core::browser::EvalOutcome {
+                value: "[]".into(),
+                elapsed_ms: 1,
+            })
+        }
+        fn click(
+            &self,
+            _r: &astrid_core::browser::ClickRequest,
+        ) -> std::result::Result<
+            astrid_core::browser::ActOutcome,
+            astrid_core::browser::BrowserError,
+        > {
+            Err(astrid_core::browser::BrowserError::Unavailable("no click".into()))
+        }
+        fn screenshot(
+            &self,
+            _r: &astrid_core::browser::ShotRequest,
+        ) -> std::result::Result<astrid_core::browser::Frame, astrid_core::browser::BrowserError>
+        {
+            Err(astrid_core::browser::BrowserError::Unavailable("no shot".into()))
+        }
+        fn probe(
+            &self,
+        ) -> std::result::Result<
+            astrid_core::browser::CapabilityMatrix,
+            astrid_core::browser::BrowserError,
+        > {
+            Ok(astrid_core::browser::CapabilityMatrix::unavailable("test"))
+        }
+    }
+
     async fn session_with_rung(base_url: String, protocol: Option<&str>, profile: Profile)
         -> (Arc<Session>, broadcast::Receiver<Event>, tempfile::TempDir)
+    {
+        session_with_rung_and_browser(base_url, protocol, profile, None).await
+    }
+
+    async fn session_with_rung_and_browser(
+        base_url: String,
+        protocol: Option<&str>,
+        profile: Profile,
+        browser: Option<Arc<dyn astrid_core::browser::BrowserHost>>,
+    ) -> (Arc<Session>, broadcast::Receiver<Event>, tempfile::TempDir)
     {
         let dir = tempfile::tempdir().expect("tmpdir");
         let mut cfg = AstridConfig::default();
@@ -1398,9 +1497,14 @@ mod tests {
         pc.protocol = protocol.map(str::to_string);
         cfg.providers.providers.insert("fake".into(), pc);
         cfg.providers.first_token_timeout_secs = 5;
-        let (session, rx) = Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
-            .await
-            .expect("session");
+        let (session, rx) = Session::new_with_browser(
+            cfg,
+            dir.path().to_path_buf(),
+            Some(HeadlessApproval::Approve),
+            browser,
+        )
+        .await
+        .expect("session");
         (session, rx, dir)
     }
 
@@ -1521,6 +1625,74 @@ mod tests {
         let report = session.turn("run ls").await.expect("turn");
         assert_eq!(report.outcome, TurnOutcome::Completed, "outcome={:?} provider={} slid={} calls={}", report.outcome, report.provider, report.ladder_slid, report.model_calls);
         assert!(report.model_calls >= 2);
+    }
+
+    #[tokio::test]
+    async fn a_turn_asks_the_browser_and_the_page_text_reaches_the_tool_result() {
+        // P1 acceptance (docs/browser-sandbox/ARCHITECTURE.md §9): a turn that
+        // needs the web answers from the browser, and the receipt says so.
+        let phase1 = format!(
+            "{}\n{}\n{}\n{}",
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"browser_open\",\"arguments\":\"\"}}]}"),
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"url\\\":\\\"https://example.com/\\\"}\"}}]}"),
+            sse_finish("tool_calls"),
+            "data: [DONE]"
+        );
+        let phase2 = format!(
+            "{}\n{}",
+            sse_content("The title is Example Domain."),
+            sse_finish("stop")
+        );
+        let base = spawn_two_phase_sse(phase1, phase2).await;
+        let browser = Arc::new(TurnFakeBrowser {
+            opened: std::sync::Mutex::new(Vec::new()),
+        });
+        let (session, mut rx, _dir) =
+            session_with_rung_and_browser(base, None, Profile::Auto, Some(browser.clone())).await;
+        let report = session
+            .turn("what is the title of example.com")
+            .await
+            .expect("turn");
+        assert_eq!(
+            report.outcome,
+            TurnOutcome::Completed,
+            "outcome={:?}",
+            report.outcome
+        );
+        assert!(report.model_calls >= 2, "a tool round-trip happened");
+        assert_eq!(
+            browser.opened.lock().unwrap().as_slice(),
+            &["https://example.com/".to_string()],
+            "the engine was asked for exactly the URL the model named"
+        );
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        let started = events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolStarted { receipt } if receipt.tool == "browser_open" => Some(receipt),
+                _ => None,
+            })
+            .expect("a browser_open receipt");
+        assert_eq!(started.risk, astrid_core::Risk::External);
+        let completed = events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolCompleted {
+                    tool,
+                    result_preview,
+                    ..
+                } if tool == "browser_open" => Some(result_preview),
+                _ => None,
+            })
+            .expect("a completed receipt for browser_open");
+        assert!(
+            completed.contains("Example Domain"),
+            "the page text must reach the model: {completed}"
+        );
     }
 
     #[tokio::test]

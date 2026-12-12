@@ -1,7 +1,11 @@
 //! The 28 builtin tools, one group per file. All implementations are real —
 //! no stubs — and every fs/memory path flows through the shared vocabulary
 //! (confinement, memory verbs, skill index) rather than raw files.
+//!
+//! The browser group is separate: its five tools need an engine, so they are
+//! registered only when a `BrowserHost` is attached (`browser_tools`).
 
+pub mod browser;
 mod fs;
 pub mod github;
 pub mod github_files;
@@ -12,6 +16,7 @@ mod shell;
 mod skills;
 mod web;
 
+pub use browser::{browser_tools, BrowserAct, BrowserClose, BrowserObserve, BrowserOpen, BrowserScreenshot};
 pub use fs::{FsEdit, FsGrep, FsLs, FsRead, FsWrite};
 pub use github::{GithubComment, GithubIssues, GithubRepo};
 pub use github_files::{GithubCreateBranch, GithubOpenPr, GithubReadFile, GithubWriteFile};

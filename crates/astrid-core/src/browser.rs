@@ -213,6 +213,13 @@ impl CapabilityMatrix {
 /// failure is worse than a failed click.
 pub trait BrowserHost: Send + Sync {
     fn open(&self, req: &OpenRequest) -> Result<PageSnapshot, BrowserError>;
+    /// Look at the page that is already open, without navigating. This is the
+    /// cheap verb: `browser_observe` uses it between actions, and a repeat
+    /// observe must not reload the page (a reload can resubmit a form).
+    fn observe(&self, session: &str) -> Result<PageSnapshot, BrowserError>;
+    /// Drop the session's cookies, storage and open page. The runtime keeps
+    /// its engine; the next `open` starts from a blank page.
+    fn close(&self, session: &str) -> Result<(), BrowserError>;
     fn evaluate(&self, req: &EvalRequest) -> Result<EvalOutcome, BrowserError>;
     fn click(&self, req: &ClickRequest) -> Result<ActOutcome, BrowserError>;
     fn screenshot(&self, req: &ShotRequest) -> Result<Frame, BrowserError>;

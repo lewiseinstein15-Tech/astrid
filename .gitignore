@@ -16,6 +16,7 @@ core.*
 
 # --- Android build outputs (never in git, never in the zip) ---
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

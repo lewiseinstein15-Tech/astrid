@@ -141,6 +141,21 @@ impl ToolRegistry {
         }
     }
 
+    /// The 28 builtins plus the five browser tools, in menu order. The
+    /// browser group is only present when an engine is attached: a build with
+    /// no WebView (the TUI) must not advertise a capability it cannot serve.
+    pub fn with_builtins_and_browser(
+        browser: Option<Arc<dyn astrid_core::browser::BrowserHost>>,
+    ) -> Self {
+        let mut registry = Self::with_builtins();
+        if let Some(host) = browser {
+            for tool in crate::builtin::browser_tools(host) {
+                registry.register(tool);
+            }
+        }
+        registry
+    }
+
     /// Register the 28 builtins in menu order.
     pub fn with_builtins() -> Self {
         use crate::builtin::*;
@@ -799,6 +814,205 @@ mod tests {
             )
             .await;
         assert!(missing.is_err(), "a missing file must be an error");
+    }
+
+    /// A browser engine that answers from memory. Every call is recorded, so a
+    /// test can prove the pipeline reached the engine (or did not).
+    struct FakeBrowser {
+        clicks: std::sync::Mutex<Vec<(f64, f64)>>,
+    }
+
+    impl FakeBrowser {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                clicks: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn page() -> astrid_core::browser::PageSnapshot {
+            astrid_core::browser::PageSnapshot {
+                url: "https://example.com/".into(),
+                title: "Example Domain".into(),
+                text: "This domain is for use in examples.".into(),
+                elements: 1,
+                frame_png: None,
+                control_plane: astrid_core::browser::ControlPlane::Cdp,
+                settled: true,
+                elapsed_ms: 90,
+            }
+        }
+    }
+
+    impl astrid_core::browser::BrowserHost for FakeBrowser {
+        fn open(
+            &self,
+            _r: &astrid_core::browser::OpenRequest,
+        ) -> std::result::Result<astrid_core::browser::PageSnapshot, astrid_core::browser::BrowserError>
+        {
+            Ok(Self::page())
+        }
+        fn observe(
+            &self,
+            _s: &str,
+        ) -> std::result::Result<astrid_core::browser::PageSnapshot, astrid_core::browser::BrowserError>
+        {
+            Ok(Self::page())
+        }
+        fn close(&self, _s: &str) -> std::result::Result<(), astrid_core::browser::BrowserError> {
+            Ok(())
+        }
+        fn evaluate(
+            &self,
+            _r: &astrid_core::browser::EvalRequest,
+        ) -> std::result::Result<astrid_core::browser::EvalOutcome, astrid_core::browser::BrowserError>
+        {
+            Ok(astrid_core::browser::EvalOutcome {
+                value: "[]".into(),
+                elapsed_ms: 1,
+            })
+        }
+        fn click(
+            &self,
+            r: &astrid_core::browser::ClickRequest,
+        ) -> std::result::Result<astrid_core::browser::ActOutcome, astrid_core::browser::BrowserError>
+        {
+            self.clicks.lock().unwrap().push((r.x, r.y));
+            Ok(astrid_core::browser::ActOutcome {
+                effect: "navigated".into(),
+                url: "https://example.com/second".into(),
+                title: "Second".into(),
+            })
+        }
+        fn screenshot(
+            &self,
+            _r: &astrid_core::browser::ShotRequest,
+        ) -> std::result::Result<astrid_core::browser::Frame, astrid_core::browser::BrowserError>
+        {
+            Ok(astrid_core::browser::Frame {
+                png: vec![0x89, b'P', b'N', b'G'],
+                width: 1,
+                height: 1,
+            })
+        }
+        fn probe(
+            &self,
+        ) -> std::result::Result<astrid_core::browser::CapabilityMatrix, astrid_core::browser::BrowserError>
+        {
+            Ok(astrid_core::browser::CapabilityMatrix::unavailable("test"))
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_tools_join_the_registry_only_when_an_engine_is_attached() {
+        let bare = ToolRegistry::with_builtins_and_browser(None);
+        assert_eq!(bare.names().len(), 28, "no host, no browser tools");
+
+        let attached = ToolRegistry::with_builtins_and_browser(Some(FakeBrowser::new()));
+        let names = attached.names();
+        assert_eq!(names.len(), 33, "28 builtins + 5 browser tools: {names:?}");
+        for tool in [
+            "browser_open",
+            "browser_observe",
+            "browser_act",
+            "browser_screenshot",
+            "browser_close",
+        ] {
+            assert!(names.contains(&tool.to_string()), "missing {tool}");
+        }
+        // The risk classes are the contract the gate reads.
+        let risk = |n: &str| attached.get(n).expect(n).risk();
+        assert_eq!(risk("browser_open"), astrid_core::Risk::External);
+        assert_eq!(risk("browser_observe"), astrid_core::Risk::Safe);
+        assert_eq!(risk("browser_screenshot"), astrid_core::Risk::Medium);
+        assert_eq!(risk("browser_act"), astrid_core::Risk::Write);
+        assert_eq!(risk("browser_close"), astrid_core::Risk::Medium);
+    }
+
+    #[tokio::test]
+    async fn browser_open_through_the_pipeline_answers_with_the_page_and_pairs_receipts() {
+        let (ctx, mut rx, _root) = make_ctx().await;
+        let registry = ToolRegistry::with_builtins_and_browser(Some(FakeBrowser::new()));
+        let out = registry
+            .dispatch(
+                &ctx,
+                "browser_open",
+                json!({"url": "https://example.com/"}),
+                &HookRegistry::default(),
+                5_000,
+            )
+            .await
+            .unwrap();
+        assert!(out.content.contains("Example Domain"), "{}", out.content);
+        assert!(out.content.contains("This domain is for use"));
+        let events = drain(&mut rx).await;
+        assert_eq!(count(&events, |e| matches!(e, Event::ToolStarted { .. })), 1);
+        assert_eq!(count(&events, |e| matches!(e, Event::ToolCompleted { .. })), 1);
+        // Every started receipt got exactly one terminal event.
+        assert!(terminal_pairs(&events).values().all(|n| *n == 1));
+        if let Some(Event::ToolStarted { receipt }) = events.first() {
+            assert_eq!(receipt.tool, "browser_open");
+            assert_eq!(receipt.risk, Risk::External);
+        } else {
+            panic!("first event must be tool.started");
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_act_asks_once_and_only_then_clicks() {
+        let (ctx, mut rx, _root) = make_ctx().await;
+        let sink = Arc::new(RecordingApprovalSink::new(true));
+        let ctx = ToolCtx {
+            approval: sink.clone(),
+            ..ctx
+        };
+        let host = FakeBrowser::new();
+        let registry = ToolRegistry::with_builtins_and_browser(Some(host.clone()));
+        let out = registry
+            .dispatch(
+                &ctx,
+                "browser_act",
+                json!({"x": 180.0, "y": 322.0}),
+                &HookRegistry::default(),
+                5_000,
+            )
+            .await
+            .unwrap();
+        assert!(out.content.contains("the page navigated"), "{}", out.content);
+        assert_eq!(sink.calls().len(), 1, "a click asks exactly once");
+        assert_eq!(host.clicks.lock().unwrap().as_slice(), &[(180.0, 322.0)]);
+        let events = drain(&mut rx).await;
+        assert_eq!(count(&events, |e| matches!(e, Event::ApprovalRequested { .. })), 1);
+        assert_eq!(count(&events, |e| matches!(e, Event::ToolCompleted { .. })), 1);
+    }
+
+    #[tokio::test]
+    async fn a_denied_browser_act_never_reaches_the_engine() {
+        let (ctx, _rx, _root) = make_ctx().await;
+        let sink = Arc::new(RecordingApprovalSink::new(false));
+        let ctx = ToolCtx {
+            approval: sink.clone(),
+            ..ctx
+        };
+        let host = FakeBrowser::new();
+        let registry = ToolRegistry::with_builtins_and_browser(Some(host.clone()));
+        let err = registry
+            .dispatch(
+                &ctx,
+                "browser_act",
+                json!({"x": 1.0, "y": 2.0}),
+                &HookRegistry::default(),
+                5_000,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::ToolRefused { reason, .. } if reason == "approval denied"),
+            "got: {err}"
+        );
+        assert!(
+            host.clicks.lock().unwrap().is_empty(),
+            "a denied click must not reach the engine"
+        );
     }
 
     #[tokio::test]

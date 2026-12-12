@@ -67,6 +67,24 @@ class BrowserEngine(
         )
     }
 
+    /**
+     * Read the page that is already open, without navigating. A repeat
+     * observe must not reload: a reload can resubmit a form.
+     */
+    fun observe(): Page {
+        val started = clock()
+        val cdp = session(CONNECT_MS)
+        val state = readState(cdp)
+        return Page(
+            url = state.optString("url"),
+            title = state.optString("title"),
+            text = state.optString("text"),
+            elements = state.optInt("elements"),
+            settled = true,
+            elapsedMs = clock() - started,
+        )
+    }
+
     fun evaluate(script: String, timeoutMs: Long = EVAL_MS): String {
         val cdp = session(CONNECT_MS)
         return evaluateRaw(cdp, script, timeoutMs)

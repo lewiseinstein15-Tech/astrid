@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.6.2 (versionCode 60200) — the browser becomes a tool
+
+- **Five browser tools, through the same pipeline as every other tool.**
+  `browser_open` (External, allowed), `browser_observe` (Safe, allowed),
+  `browser_screenshot` (Medium, allowed), `browser_act` (Write, **asks**) and
+  `browser_close` (Medium, allowed). Each one gets the eight gates, a receipt
+  pair, the audit log and a risk class the gate can read.
+- **Two verbs joined the seam.** `observe` reads the open page without
+  reloading (a reload can resubmit a form) and `close` drops the session's
+  cookies, storage and page. Both crossed `BrowserHost`, the UniFFI callback
+  interface and the Kotlin runtime; the Kotlin bindings were regenerated.
+- **The browser group is registered only when an engine is attached.** A build
+  with no WebView — the TUI, or a phone whose WebView refused the debug socket
+  — still reports 28 tools instead of advertising a capability it cannot
+  serve. The Android app reports 33.
+- **Boot stays cheap.** Attaching the host stores a context and a callback; the
+  WebView is created by the first browser call, so a device that never browses
+  never pays for one.
+- **A turn can answer from a page.** The acceptance test runs a real turn
+  against a mocked model: the model calls `browser_open`, the engine is asked
+  for exactly the URL it named, the page text reaches the tool result, and the
+  receipt says `External`. Eleven new `astrid-tools` tests cover rendering,
+  the refusal of loopback targets before the engine is touched, the single
+  approval a click raises, and the denial that never reaches the engine.
+- **`browser_act` asks on every click** until perception carries a trustworthy
+  accessible name (P2). One extra tap, not a wrong one.
+
+
 ## 0.6.1 (versionCode 60100) — the smoothness pass, and the browser's foundation
 
 - **Streaming stopped being quadratic.** The answer is no longer re-parsed as

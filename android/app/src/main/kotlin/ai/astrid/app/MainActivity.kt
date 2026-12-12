@@ -47,13 +47,21 @@ object AstridBridge {
      * attach, so a failed attempt can be retried.
      */
     @Synchronized
-    fun init(filesDir: java.io.File) {
+    fun init(filesDir: java.io.File, context: android.content.Context? = null) {
         if (instance != null) return
-        instance = Bridge.withCoreTimeout(
+        val bridge = Bridge.withCoreTimeout(
             dbPath = filesDir.resolve("astrid.db").absolutePath,
             dataDir = filesDir.resolve("core").absolutePath,
             firstTokenTimeoutSecs = 30uL,
         )
+        instance = bridge
+        // Hand the core a browser host before the first turn builds its tool
+        // registry. The attach is lazy: no WebView exists until a browser_*
+        // tool is actually called. Tests pass no context and get the 28
+        // builtins without a browser group.
+        if (context != null) {
+            ai.astrid.app.browser.BrowserRuntime.attach(bridge, context)
+        }
     }
 }
 
@@ -86,7 +94,7 @@ class MainActivity : ComponentActivity() {
                 error = null
                 bridge = null
                 try {
-                    withContext(Dispatchers.IO) { AstridBridge.init(filesDir) }
+                    withContext(Dispatchers.IO) { AstridBridge.init(filesDir, applicationContext) }
                     bridge = AstridBridge.bridge
                     // The connector's token lives sealed in the Keystore; the
                     // tools hold it in memory, so hand it over on every start.

@@ -67,6 +67,11 @@
   with_builtins` (28 entries), the `registry_exposes_names_definitions_and_
   redaction` assertions (`names.len()`, `defs.len()`), and
   `builtin/meta.rs`'s capability report (`Tools (28)`).
+- The browser group is the one exception: `with_builtins_and_browser(host)`
+  adds `browser_open/observe/act/screenshot/close` only when a `BrowserHost`
+  is attached (33 on the phone, 28 in the TUI). Session::new_with_browser is
+  the constructor the FFI uses; plain `Session::new` stays host-free. A test
+  in `registry.rs` pins both counts and the five risk classes.
 
 - Native lib + bindings: the release profile sets `strip = true`, which also
   strips UniFFI metadata. Generate Kotlin bindings from an unstripped build:
