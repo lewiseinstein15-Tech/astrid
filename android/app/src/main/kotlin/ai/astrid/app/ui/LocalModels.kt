@@ -52,6 +52,18 @@ object LocalModelDownloader {
         onProgress: suspend (Long, Long) -> Unit,
     ): Files = withContext(Dispatchers.IO) {
         val dir = dir(base, model.id).apply { mkdirs() }
+        // #6: check the disk BEFORE the download, not after filling it. A
+        // half-full phone should fail with an honest message, not with a
+        // truncated .part that later reads as a corrupted model.
+        val stat = android.os.StatFs(dir.absolutePath)
+        val free = stat.availableBytes
+        val need = model.bytes + 16_000_000L // the tokenizer and write slack
+        if (free < need) {
+            throw IOException(
+                "Not enough space for ${'$'}{model.name}: need ${'$'}{mb(need)}, " +
+                "have ${'$'}{mb(free)} free"
+            )
+        }
         val gguf = File(dir, "${model.id}.gguf")
         val tokenizer = File(dir, "tokenizer.json")
         fetch(model.ggufUrl, gguf, onProgress)

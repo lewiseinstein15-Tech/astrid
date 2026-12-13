@@ -201,6 +201,9 @@ pub struct LocalTestRecord {
     pub text: String,
     pub ms: u64,
     pub tokens: u64,
+    /// #6: completion tokens per second — the "Test this model" card shows
+    /// the real speed, not a guess.
+    pub tokens_per_sec: f64,
 }
 
 /// Build 2: provider-reported token accounting for a turn (radar §26), when
@@ -1656,10 +1659,18 @@ impl Bridge {
         let resp = runtime
             .block_on(provider.chat(&req))
             .map_err(|e| BridgeError::Config { msg: e.to_string() })?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let tokens = resp.usage.map(|u| u.completion_tokens).unwrap_or(0);
+        let tokens_per_sec = if elapsed_ms > 0 {
+            tokens as f64 / (elapsed_ms as f64 / 1000.0)
+        } else {
+            0.0
+        };
         Ok(LocalTestRecord {
             text: resp.content.unwrap_or_default().trim().to_string(),
-            ms: started.elapsed().as_millis() as u64,
-            tokens: resp.usage.map(|u| u.completion_tokens).unwrap_or(0),
+            ms: elapsed_ms,
+            tokens,
+            tokens_per_sec,
         })
     }
 

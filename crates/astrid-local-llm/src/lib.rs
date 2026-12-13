@@ -412,9 +412,15 @@ impl TextGen for LocalEngine {
         let temp = (temperature > 0.0).then_some(temperature as f64);
         let mut sampler = LogitsProcessor::new(seed, temp, Some(0.9));
         let mut out_ids: Vec<u32> = Vec::new();
-        let mut emitted = String::new();
         let mut pos = ids.len();
         let mut logits = logits;
+        // #6: INCREMENTAL decode. Re-decoding the whole sequence on every
+        // token was quadratic: a 1 KB reply was decoded end-to-end up to
+        // max_tokens times. DecodeStream yields only the newly stable text,
+        // one step per token, and holds a trailing replacement char (a token
+        // that split a multi-byte character) until the next token completes
+        // it — the deltas stay a true prefix of the final text.
+        let mut decoder = self.tokenizer.decode_stream(true);
         // A 360M model repeats a phrase forever without a penalty. The
         // window holds only generated tokens: seeding it with the prompt
         // suppresses the very identifiers a tool call must copy out of it
@@ -432,14 +438,12 @@ impl TextGen for LocalEngine {
                 recent.pop_front();
             }
             out_ids.push(token);
-            // Stream the stable prefix. A trailing replacement char means the
-            // last token split a multi-byte character; it is held back until
-            // the next token completes it, so `emitted` stays a true prefix.
-            let decoded = self.decode(&out_ids)?;
-            let stable = cut_at_stop(&decoded).trim_end_matches('\u{FFFD}');
-            if stable.len() > emitted.len() && stable.starts_with(&emitted) {
-                let delta = stable[emitted.len()..].to_string();
-                emitted.push_str(&delta);
+            if let Some(delta) = decoder
+                .step(token)
+                .map_err(|e| err("decode step", e))?
+                .map(|d| cut_at_stop(&d).to_string())
+                .filter(|d| !d.is_empty())
+            {
                 on_delta(&delta);
             }
             if pos + 1 >= self.n_ctx {
@@ -504,6 +508,118 @@ mod tests {
             assert!(entry.bytes > 100_000_000);
             assert_eq!(catalog_entry(entry.id).map(|e| e.name), Some(entry.name));
         }
+    }
+
+    /// #6: the tiny deterministic GGUF fixture — a hand-built llama-arch
+    /// model with all-zero F32 weights and a 3-token vocab. Zero weights
+    /// make every logit zero, so greedy sampling is fully deterministic;
+    /// the test proves the WHOLE pipeline (metadata parsing, weight
+    /// loading, tokenizer roundtrip, KV cache, stop handling, honest token
+    /// accounting, streaming deltas) without a 270 MB download.
+    #[test]
+    fn a_tiny_deterministic_gguf_fixture_loads_and_generates() {
+        use candle_core::quantized::gguf_file::{self, Value};
+        use candle_core::quantized::{GgmlDType, QTensor};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        const EMB: usize = 8;
+        const INTER: usize = 16;
+        const VOCAB: usize = 32;
+        let zero = |dims: &[usize]| -> QTensor {
+            let t = Tensor::zeros(dims.to_vec(), DType::F32, &Device::Cpu)
+                .expect("zeros tensor");
+            QTensor::quantize(&t, GgmlDType::F32).expect("f32 qtensor")
+        };
+        let mut tensors: Vec<(String, QTensor)> = Vec::new();
+        tensors.push(("token_embd.weight".into(), zero(&[VOCAB, EMB])));
+        tensors.push(("output_norm.weight".into(), zero(&[EMB])));
+        tensors.push(("output.weight".into(), zero(&[VOCAB, EMB])));
+        for name in ["attn_norm.weight", "ffn_norm.weight"] {
+            tensors.push((format!("blk.0.{name}"), zero(&[EMB])));
+        }
+        for name in ["attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight"] {
+            tensors.push((format!("blk.0.{name}"), zero(&[EMB, EMB])));
+        }
+        tensors.push(("blk.0.ffn_gate.weight".into(), zero(&[INTER, EMB])));
+        tensors.push(("blk.0.ffn_up.weight".into(), zero(&[INTER, EMB])));
+        tensors.push(("blk.0.ffn_down.weight".into(), zero(&[EMB, INTER])));
+
+        let owned_metadata: Vec<(&str, Value)> = vec![
+            ("general.architecture", Value::String("llama".into())),
+            ("llama.attention.head_count", Value::U32(1)),
+            ("llama.attention.head_count_kv", Value::U32(1)),
+            ("llama.block_count", Value::U32(1)),
+            ("llama.embedding_length", Value::U32(EMB as u32)),
+            ("llama.rope.dimension_count", Value::U32(EMB as u32)),
+            ("llama.attention.layer_norm_rms_epsilon", Value::F32(1e-5)),
+            ("llama.rope.freq_base", Value::F32(10000.0)),
+        ];
+        let metadata: Vec<(&str, &Value)> = owned_metadata
+            .iter()
+            .map(|(n, v)| (*n, v))
+            .collect();
+        let refs: Vec<(&str, &QTensor)> = tensors
+            .iter()
+            .map(|(n, t)| (n.as_str(), t))
+            .collect();
+        let gguf_path = dir.path().join("fixture.gguf");
+        {
+            let mut f = File::create(&gguf_path).expect("create gguf");
+            gguf_file::write(&mut f, &metadata, refs.as_slice()).expect("write gguf");
+        }
+
+        // A 3-token WordLevel tokenizer, saved and reloaded through the same
+        // path the engine uses (`Tokenizer::from_file`).
+        let mut vocab: ahash::AHashMap<String, u32> = Default::default();
+        vocab.insert("a".to_string(), 0u32);
+        vocab.insert("b".to_string(), 1u32);
+        vocab.insert("<unk>".to_string(), 2u32);
+        vocab.insert("<|im_end|>".to_string(), 3u32);
+        let model = tokenizers::models::wordlevel::WordLevel::builder()
+            .vocab(vocab)
+            .unk_token("<unk>".into())
+            .build()
+            .expect("wordlevel model");
+        let mut tokenizer = tokenizers::Tokenizer::new(model);
+        tokenizer.with_pre_tokenizer(Some(
+            tokenizers::pre_tokenizers::whitespace::Whitespace::default(),
+        ));
+        let tok_path = dir.path().join("tokenizer.json");
+        tokenizer.save(&tok_path, true).expect("save tokenizer");
+
+        // Load through the real constructor and generate — twice with the
+        // same seed to prove determinism.
+        let started = std::time::Instant::now();
+        let mut engine =
+            LocalEngine::load(&gguf_path, &tok_path, 64).expect("load fixture");
+        let load_ms = started.elapsed().as_millis();
+        assert!(load_ms < 5_000, "a 1-layer fixture must load instantly, took {load_ms}ms");
+
+        let prompt = chatml_prompt("", &[(TurnRole::User, "a b".into())]);
+        let mut streamed = String::new();
+        let out = engine
+            .generate_stream(&prompt, 8, 0.0, 7, &mut |d| streamed.push_str(d))
+            .expect("generate");
+        // The ChatML wrappers tokenize (as unk) alongside the two words —
+        // the exact count does not matter, only that it is > 0 and stable.
+        assert!(out.prompt_tokens >= 2, "the fixture prompt tokenizes");
+        assert_eq!(out.completion_tokens, 8, "no stop token: max_tokens is hit");
+        assert!(!out.text.is_empty(), "zero weights still decode deterministically");
+        assert_eq!(streamed.trim(), out.text, "deltas must assemble into the reply");
+
+        // Same seed, same prompt: byte-identical reply.
+        let again = engine
+            .generate(&prompt, 8, 0.0, 7)
+            .expect("generate again");
+        assert_eq!(again.text, out.text, "greedy sampling on zero logits is deterministic");
+
+        // The n_ctx overflow path: a prompt longer than the context is
+        // trimmed from the front, generation still completes.
+        let long_prompt = "b ".repeat(80);
+        let trimmed = engine
+            .generate(&long_prompt, 4, 0.0, 3)
+            .expect("long prompt generation");
+        assert!(trimmed.completion_tokens <= 4);
     }
 
     /// Real end-to-end check, opt-in: set `ASTRID_LOCAL_GGUF` and

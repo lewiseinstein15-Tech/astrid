@@ -220,11 +220,13 @@ dependencies = [
 name = "astrid-local-llm"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "astrid-core",
  "candle-core",
  "candle-transformers",
  "minijinja",
  "serde_json",
+ "tempfile",
  "tokenizers",
  "tracing",
 ]

@@ -39,6 +39,13 @@ pub struct EvalTaskResult {
     pub passed: bool,
     pub note: String,
     pub duration_ms: u128,
+    /// The rung that actually answered (honest provider labeling, #6).
+    pub provider: String,
+    /// completion tokens / generation seconds, when the rung reported usage
+    /// (#6 acceptance: tokens/sec numbers land in the eval run JSON).
+    pub tokens_per_sec: Option<f64>,
+    /// The rung-reported completion tokens, when it reports usage at all.
+    pub completion_tokens: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -61,12 +68,24 @@ pub async fn run_eval(tasks_path: &Path, out: Option<PathBuf>) -> Result<EvalRep
     for task in &file.tasks {
         let started = std::time::Instant::now();
         let r = run_one(task).await;
+        let duration_ms = started.elapsed().as_millis();
+        // #6: tokens/sec from the rung's own usage accounting — completion
+        // tokens over the turn's whole wall time (prefill included), which
+        // is the honest number for a single-shot question.
+        let tokens_per_sec = r.usage.as_ref().and_then(|u| {
+            let secs = duration_ms as f64 / 1000.0;
+            (u.completion_tokens > 0 && secs > 0.0)
+                .then_some(u.completion_tokens as f64 / secs)
+        });
         results.push(EvalTaskResult {
             id: task.id.clone(),
-            outcome: r.0,
-            passed: r.1,
-            note: r.2,
-            duration_ms: started.elapsed().as_millis(),
+            outcome: r.outcome,
+            passed: r.passed,
+            note: r.note,
+            duration_ms,
+            provider: r.provider.clone(),
+            tokens_per_sec,
+            completion_tokens: r.usage.map(|u| u.completion_tokens),
         });
     }
 
@@ -124,7 +143,16 @@ struct EvalFile {
 }
 
 /// Run one task in an isolated sandbox data dir; grade the real artifact.
-async fn run_one(task: &EvalTask) -> (String, bool, String) {
+/// One task's outcome plus the honest provider/usage facts for the report.
+struct TaskOutcome {
+    outcome: String,
+    passed: bool,
+    note: String,
+    provider: String,
+    usage: Option<astrid_providers::Usage>,
+}
+
+async fn run_one(task: &EvalTask) -> TaskOutcome {
     let workdir = std::env::temp_dir().join(format!(
         "astrid-eval-{}-{}",
         task.id,
@@ -157,6 +185,10 @@ async fn run_one(task: &EvalTask) -> (String, bool, String) {
         });
 
         let report = session.turn(&task.task).await?;
+        // #6: the honest rung that answered + its usage accounting, so the
+        // eval JSON can carry tokens/sec and provider labels.
+        let provider = report.provider.clone();
+        let usage = report.usage.clone();
         session.end().await;
         drop(session); // close the pump so the drain task finishes
         let used_tools = match tokio::time::timeout(std::time::Duration::from_secs(5), drain).await
@@ -191,15 +223,28 @@ async fn run_one(task: &EvalTask) -> (String, bool, String) {
                 }
             }
         };
-        Ok::<(String, bool, String), anyhow::Error>((outcome, passed, note))
+        Ok::<
+            (String, bool, String, String, Option<astrid_providers::Usage>),
+            anyhow::Error,
+        >((outcome, passed, note, provider, usage))
     };
 
-    let value = match result.await {
-        Ok(v) => v,
-        Err(e) => (format!("error: {e}"), false, e.to_string()),
-    };
-    let _ = std::fs::remove_dir_all(&workdir);
-    value
+    match result.await {
+        Ok((outcome, passed, note, provider, usage)) => TaskOutcome {
+            outcome,
+            passed,
+            note,
+            provider,
+            usage,
+        },
+        Err(e) => TaskOutcome {
+            outcome: format!("error: {e}"),
+            passed: false,
+            note: e.to_string(),
+            provider: "none".into(),
+            usage: None,
+        },
+    }
 }
 
 fn outcome_label(o: &astrid_core::TurnOutcome) -> String {
