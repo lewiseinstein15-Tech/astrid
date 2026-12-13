@@ -7,17 +7,17 @@
 //! - chat_sessions     — one row per chat (title = first user line)
 //! - chat_messages     — the transcript (role user/assistant, provider label)
 //! - message_files     — uploads linked to the user message that carried them
-//! - uploads           — files picked via SAF / taken by the camera (one row
-//!                        per sha256: the same content is never stored twice)
+//! - uploads           — files picked via SAF / taken by the camera (one
+//!   row per sha256: the same content is never stored twice)
 //! - photos            — camera captures recorded by the bridge
 //! - connectors        — per-connector state (persisted, seeded once)
 //! - approval_rules    — pattern → allow/deny rules (enforcement: phase 9)
 //! - tasks             — scheduler rows mirrored by Android WorkManager
 //! - kv                — small config JSON blobs (provider config, active session)
-//! - envelope_events   — radar-Q normalized envelopes (Build 1), redacted at
-//!                        rest; the row id IS the 1-based sequence
+//! - envelope_events   — radar-Q normalized envelopes (Build 1), redacted
+//!   at rest; the row id IS the 1-based sequence
 //! - capabilities      — the radar-K registry snapshot synced from
-//!                        astrid_core::registry::build_registry() at boot
+//!   astrid_core::registry::build_registry() at boot
 
 use astrid_core::envelope::{redact_payload, RadarEnvelope};
 use astrid_core::registry::CapabilityEntry;
@@ -313,14 +313,6 @@ impl Store {
         }
     }
 
-    /// Count the audit rows written so far (the whole table, not a window).
-    pub fn event_count(&self) -> rusqlite::Result<u64> {
-        let conn = self.lock();
-        conn.query_row("SELECT COUNT(*) FROM events", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .map(|n| n as u64)
-    }
 
     fn note_write(&self) {
         if self.prune_every == 0 {
@@ -373,6 +365,16 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+        /// Test seam: the raw row count (the audit cap tests pin it).
+    #[cfg(test)]
+    pub fn event_count(&self) -> rusqlite::Result<u64> {
+        let conn = self.lock();
+        conn.query_row("SELECT COUNT(*) FROM events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|n| n as u64)
     }
 
     pub fn count(&self) -> rusqlite::Result<u64> {

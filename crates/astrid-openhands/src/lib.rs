@@ -51,8 +51,8 @@ pub struct OpenHandsTurn {
     pub streamed: String,
     /// #7: actions the server is holding for confirmation, waiting for
     /// one respond_to_confirmation round-trip (the payload covers the
-    /// whole batch).
-    pub pending: Vec<PendingAction>,
+    /// whole batch). Internal turn state — `flush_pending` owns it.
+    pub(crate) pending: Vec<PendingAction>,
     /// #7: call-ids we already rendered tool.refused for — our own denial
     /// dedupes the server's UserRejectObservation.
     pub refused: HashSet<String>,
@@ -309,6 +309,9 @@ impl OpenHandsClient {
     /// `tx`. `approvals` answers the server's action confirmations from
     /// Astrid's approval UI and sends the decision back (#7). Returns the
     /// final answer and any conversation error.
+    /// The turn pipeline's honest needs: message, ids, I/O. Splitting it
+    /// into builder methods would hide what a turn actually passes.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_turn(
         &mut self,
         text: &str,
@@ -525,8 +528,8 @@ impl OpenHandsClient {
                     if streamed.starts_with(text.as_str()) {
                         return Ok(()); // deltas already delivered all of it
                     }
-                    if text.starts_with(streamed) {
-                        let suffix = text[streamed.len()..].to_string();
+                    if let Some(suffix) = text.strip_prefix(streamed) {
+                        let suffix = suffix.to_string();
                         if suffix.is_empty() {
                             return Ok(());
                         }
@@ -622,6 +625,7 @@ impl OpenHandsClient {
     /// mid-message is healed by the sweep — the complete MessageEvent
     /// appends only the missing suffix. Plain TCP only (http base URLs):
     /// an https-only deployment answers through the polling sweep too.
+    #[allow(clippy::too_many_arguments)]
     async fn stream_events(
         &mut self,
         conversation_id: &str,
@@ -1204,7 +1208,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("astrid-oh-skill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), "# Demo\nbody").unwrap();
-        let skills = load_skills(&[dir.clone()]).unwrap();
+        let skills = load_skills(std::slice::from_ref(&dir)).unwrap();
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0]["content"], "# Demo\nbody");
         assert_eq!(skills[0]["is_agentskills_format"], true);
@@ -1225,7 +1229,7 @@ mod tests {
             "---\nname: demo-skill\ndescription: test\n---\n# Body\n",
         )
         .unwrap();
-        let skills = load_skills(&[dir.clone()]).unwrap();
+        let skills = load_skills(std::slice::from_ref(&dir)).unwrap();
         assert_eq!(skills[0]["name"], "demo-skill");
         assert_eq!(skills[0]["content"], "# Body\n");
         std::fs::remove_dir_all(&dir).unwrap();

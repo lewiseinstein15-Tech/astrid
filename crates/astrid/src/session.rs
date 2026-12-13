@@ -360,7 +360,7 @@ impl Session {
         let topic = format!("conversation digest: {title_head}");
         match self
             .memory
-            .synthesize(&topic, &[self.session_id.clone()], &body)
+            .synthesize(&topic, std::slice::from_ref(&self.session_id), &body)
         {
             Ok(page_id) => {
                 self.emit(Event::NarrationLine {
@@ -1567,6 +1567,9 @@ impl DelegateSink for NoDelegate {
 
 #[cfg(test)]
 mod tests {
+    // Tests build configs as "default, then set the few fields this case
+    // cares about" — clearer to read than a 20-field struct literal.
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use astrid_core::{AstridConfig, Profile};
     use std::time::Duration;
@@ -2025,7 +2028,7 @@ mod tests {
         // own short reply, and the receipt says so honestly (1 model call,
         // provider = the rung, still CompletedFastPath).
         let base = spawn_json_chat("Hey there — ready when you are. What's the task?").await;
-        let (session, mut rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let (session, rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
         let report = session.turn("hello").await.expect("turn");
         assert_eq!(report.outcome, TurnOutcome::CompletedFastPath);
         assert_eq!(report.provider, "fake", "provider must be named: {}", report.provider);

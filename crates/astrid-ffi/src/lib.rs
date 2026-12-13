@@ -275,7 +275,6 @@ pub struct NetSelfTestReport {
 }
 
 /// The embedded core: a tokio runtime plus the real session turn loop.
-
 /// 0.1.6.2: the live turn stream. Deltas land here (in memory — NEVER in
 /// SQLite) and the UI polls them off the main thread without touching the
 /// core mutex. Consecutive deltas of one kind coalesce for up to 100 ms so
@@ -531,8 +530,6 @@ struct Core {
     rt: tokio::runtime::Runtime,
     session: Arc<Session>,
     data_dir: PathBuf,
-    /// 0.1.6.2: the live stream ring the UI polls (same Arc as the Bridge's).
-    stream_ring: std::sync::Arc<StreamRing>,
     /// Broadcast receiver for core events. Drained synchronously into the
     /// audit log: events travel session → mpsc → the eventlog pump task →
     /// broadcast, and that pump only runs while the runtime is driven, so
@@ -698,14 +695,13 @@ fn map_io<T>(r: Result<T, std::io::Error>) -> Result<T, BridgeError> {
 /// True when the env var is set and non-empty, or the key file reads
 /// non-empty. Used only for the Settings summary — the client re-resolves.
 fn secret_available(env_name: &str, file: Option<&Path>) -> bool {
-    if !env_name.trim().is_empty() {
-        if std::env::var(env_name)
+    if !env_name.trim().is_empty()
+        && std::env::var(env_name)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false)
         {
             return true;
         }
-    }
     file.and_then(|path| std::fs::read_to_string(path).ok())
         .map(|raw| !raw.trim().is_empty())
         .unwrap_or(false)
@@ -969,6 +965,12 @@ fn provider_record(cfg: &ProviderCfg) -> ProviderRecord {
         base_url: cfg.base_url.clone(),
         model: cfg.model.clone(),
         has_key: !cfg.api_key.is_empty(),
+    }
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -3045,7 +3047,6 @@ impl Bridge {
             data_dir,
             events,
             sandbox,
-            stream_ring: self.stream_ring.clone(),
         });
         *self
             .profile_cache
@@ -4113,33 +4114,29 @@ mod tests {
         // timeout; without headers the client's own 300 s timeout fires
         // first), then never produce a data item.
         std::thread::spawn(move || {
-            for stream in hang.incoming() {
-                let mut s = match stream {
-                    Ok(s) => s,
-                    Err(_) => break,
-                };
-                let mut buf = [0u8; 4096];
-                let mut seen = Vec::new();
-                loop {
-                    match std::io::Read::read(&mut s, &mut buf) {
-                        Ok(n) if n > 0 => {
-                            seen.extend_from_slice(&buf[..n]);
-                            if seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                                break;
-                            }
+            // One connection is all this test needs; hold it forever.
+            let Ok((mut s, _addr)) = hang.accept() else { return };
+            let mut buf = [0u8; 4096];
+            let mut seen = Vec::new();
+            loop {
+                match std::io::Read::read(&mut s, &mut buf) {
+                    Ok(n) if n > 0 => {
+                        seen.extend_from_slice(&buf[..n]);
+                        if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
                         }
-                        _ => break,
                     }
+                    _ => return,
                 }
-                let _ = std::io::Write::write_all(
-                    &mut s,
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
-                );
-                let _ = std::io::Write::flush(&mut s);
-                // Hold the connection open far beyond any test timeout.
-                loop {
-                    std::thread::park();
-                }
+            }
+            let _ = std::io::Write::write_all(
+                &mut s,
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            );
+            let _ = std::io::Write::flush(&mut s);
+            // Hold the connection open far beyond any test timeout.
+            loop {
+                std::thread::park();
             }
         });
 

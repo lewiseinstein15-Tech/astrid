@@ -1,0 +1,71 @@
+{
+  "run_id": "eval_aacd3ed62d454bad9137d816e7090f45",
+  "provider": "see task notes",
+  "tasks": [
+    {
+      "id": "cap-tools",
+      "outcome": "completed-fast-path",
+      "passed": true,
+      "note": "answer matched",
+      "duration_ms": 394,
+      "provider": "local (no model)",
+      "tokens_per_sec": null,
+      "completion_tokens": null
+    },
+    {
+      "id": "cap-memory",
+      "outcome": "completed-fast-path",
+      "passed": true,
+      "note": "answer matched",
+      "duration_ms": 392,
+      "provider": "local (no model)",
+      "tokens_per_sec": null,
+      "completion_tokens": null
+    },
+    {
+      "id": "write-file",
+      "outcome": "completed",
+      "passed": true,
+      "note": "file artifact verified",
+      "duration_ms": 2726,
+      "provider": "kilo-auto/free",
+      "tokens_per_sec": 10.271460014673515,
+      "completion_tokens": 28
+    },
+    {
+      "id": "write-reversed",
+      "outcome": "completed",
+      "passed": true,
+      "note": "file artifact verified",
+      "duration_ms": 33483,
+      "provider": "kilo-auto/free",
+      "tokens_per_sec": 0.8362452587880418,
+      "completion_tokens": 28
+    },
+    {
+      "id": "remember",
+      "outcome": "completed",
+      "passed": true,
+      "note": "mem_remember completed successfully",
+      "duration_ms": 4020,
+      "provider": "kilo-auto/free",
+      "tokens_per_sec": 18.65671641791045,
+      "completion_tokens": 75
+    },
+    {
+      "id": "shell-echo",
+      "outcome": "completed",
+      "passed": true,
+      "note": "shell_run completed successfully",
+      "duration_ms": 152172,
+      "provider": "kilo-auto/free",
+      "tokens_per_sec": 0.5191493835922509,
+      "completion_tokens": 79
+    }
+  ],
+  "summary": {
+    "passed": 6,
+    "total": 6,
+    "rate": 1.0
+  }
+}

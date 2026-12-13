@@ -111,7 +111,6 @@ impl RiskGuard {
 /// (Classification lives in `classify_segment` below; the two public
 /// predicates `is_readonly_command` / `is_benign_command` are defined after
 /// the segment tables.)
-
 /// Programs whose plain invocation reads and prints, nothing else. `cd`
 /// with a relative target is here too (#10): `cd repo && ./test.sh` is the
 /// standard clone-and-test shape; absolute/escape targets are still caught
@@ -182,12 +181,12 @@ fn is_version_query(rest: &[&str]) -> bool {
 /// True when a git checkout/restore would discard worktree changes: a bare
 /// `.` target or the `-- .` pathspec (e.g. `git checkout -- .`).
 fn discards_worktree(rest: &[&str]) -> bool {
-    let after_dashdash = rest.iter().any(|t| *t == "--")
+    let after_dashdash = rest.contains(&"--")
         && rest
             .iter()
             .skip_while(|t| **t != "--")
             .any(|t| *t == ".");
-    after_dashdash || rest.iter().any(|t| *t == ".")
+    after_dashdash || rest.contains(&".")
 }
 
 /// Classify one segment (one command with its own args, no separators).
@@ -636,7 +635,7 @@ fn path_candidates(token: &str) -> Vec<String> {
             }
         }
     }
-    let t = t.trim_end_matches(|c| matches!(c, ';' | ',' | ')' | '}' | ']'));
+    let t = t.trim_end_matches([';', ',', ')', '}', ']']);
     if t.is_empty() {
         return Vec::new();
     }

@@ -1,13 +1,9 @@
 //! #10: the environment capability probe — honest, probed, never assumed.
 //!
 //! Three consumers:
-//! - the shell tool runs children under `effective_path()` (inherited PATH
-//!   + existing toolchain dirs like `~/.cargo/bin` that launchers forget)
-//!   and names a missing program with its install hint instead of a raw
-//!   `command not found`;
-//! - the system prompt carries `capability_card()` so the model knows which
-//!   toolchains exist on THIS device and which common ones do not;
-//! - `astrid env` prints the deep probe (`probe_environment()`), every
+//! - the shell tool runs children under `effective_path()` and names a
+//! - the system prompt carries `capability_card()`;
+//! - `astrid env` prints the deep probe (`probe_environment()`); every
 //!   line tested, not assumed.
 
 use std::collections::HashSet;

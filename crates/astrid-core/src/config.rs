@@ -31,6 +31,7 @@ impl Profile {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct ProviderConfig {
     /// OpenAI-compatible base URL, e.g. `http://127.0.0.1:11434/v1`.
     pub base_url: Option<String>,
@@ -52,17 +53,6 @@ pub struct ProviderConfig {
     pub protocol: Option<String>,
 }
 
-impl Default for ProviderConfig {
-    fn default() -> Self {
-        Self {
-            base_url: None,
-            model: None,
-            key_ref: None,
-            key: None,
-            protocol: None,
-        }
-    }
-}
 
 impl std::fmt::Debug for ProviderConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -472,14 +462,12 @@ impl AstridConfig {
         cfg.data_dir = data_dir.to_path_buf();
         // Key files are relative to the data dir so a config can travel with
         // the state (the Android app ships both in app-private storage).
-        for path in [
+        for file in [
             &mut cfg.openhands.session_api_key_file,
             &mut cfg.openhands.llm_api_key_file,
-        ] {
-            if let Some(file) = path {
-                if file.is_relative() {
-                    *file = data_dir.join(&*file);
-                }
+        ].into_iter().flatten() {
+            if file.is_relative() {
+                *file = data_dir.join(&*file);
             }
         }
         Ok((cfg, warnings))
@@ -587,6 +575,9 @@ impl AstridConfig {
 
 #[cfg(test)]
 mod tests {
+    // Tests build configs as "default, then set the few fields this case
+    // cares about" — clearer to read than a 20-field struct literal.
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
 
     #[test]

@@ -51,12 +51,12 @@ struct Stub {
 }
 
 impl Stub {
-    fn bodies_for(&self, path_suffix: &str) -> Vec<Value> {
+    fn bodies_for(&self, method: &str, path_suffix: &str) -> Vec<Value> {
         self.recorded
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r.path.ends_with(path_suffix))
+            .filter(|r| r.method == method && r.path.ends_with(path_suffix))
             .filter_map(|r| r.body.clone())
             .collect()
     }
@@ -388,7 +388,7 @@ async fn streamed_turn_deltas_live_and_complete_message_deduped() {
     assert_eq!(auth["session_api_key"], "stub-key");
     // The create payload still carries agent/workspace/skills/plugins.
     let created = stub
-        .bodies_for("/api/conversations")
+        .bodies_for("POST", "/api/conversations")
         .into_iter()
         .next()
         .expect("create recorded");
@@ -453,7 +453,7 @@ async fn bridged_approval_reaches_server_and_observation_completes() {
         e,
         Event::ApprovalResolved { approved: true, .. }
     )));
-    let confirms = stub.bodies_for("/events/respond_to_confirmation");
+    let confirms = stub.bodies_for("POST", "/events/respond_to_confirmation");
     assert_eq!(confirms.len(), 1, "one round-trip covers the batch");
     assert_eq!(confirms[0]["accept"], true, "official payload: {confirms:?}");
     assert!(confirms[0]["reason"].is_string());
@@ -530,7 +530,7 @@ async fn denied_confirmation_renders_one_refusal_and_honest_answer() {
         e,
         Event::ToolCompleted { call_id, .. } if call_id == "c1"
     )));
-    let confirms = stub.bodies_for("/events/respond_to_confirmation");
+    let confirms = stub.bodies_for("POST", "/events/respond_to_confirmation");
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0]["accept"], false);
     assert!(
@@ -631,7 +631,7 @@ async fn headless_caller_denies_a_held_action_instead_of_hanging() {
     while let Ok(ev) = rx.try_recv() {
         events.push(ev);
     }
-    let confirms = stub.bodies_for("/events/respond_to_confirmation");
+    let confirms = stub.bodies_for("POST", "/events/respond_to_confirmation");
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0]["accept"], false, "headless denies: {confirms:?}");
     assert!(events.iter().any(|e| matches!(

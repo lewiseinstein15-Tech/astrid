@@ -197,58 +197,6 @@ pub(crate) mod test_support {
         format!("http://{addr}/v1")
     }
 
-    /// Like [`spawn_sse_mock`], but the FIRST event is delayed by `delay`
-    /// (tests the timeout window precisely: the stream proves itself only
-    /// after the deadline).
-    pub(crate) async fn spawn_sse_mock_delayed(events: Vec<String>, delay: Duration) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let events = events.clone();
-                tokio::spawn(async move {
-                    let mut stream = stream;
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        let n = match tokio::time::timeout(
-                            Duration::from_secs(5),
-                            stream.read(&mut buf),
-                        )
-                        .await
-                        {
-                            Ok(Ok(n)) => n,
-                            _ => 0,
-                        };
-                        if n == 0 {
-                            break;
-                        }
-                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
-                        )
-                        .await;
-                    tokio::time::sleep(delay).await;
-                    for ev in events {
-                        let body = format!("data: {ev}\n\n");
-                        let _ = stream
-                            .write_all(format!("{:x}\r\n{}\r\n", body.len(), body).as_bytes())
-                            .await;
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                    let _ = stream.write_all(b"0\r\n\r\n").await;
-                    let _ = stream.shutdown().await;
-                });
-            }
-        });
-        format!("http://{addr}/v1")
-    }
 
     /// A mock that echoes the request BODY back inside the completion
     /// content: lets tests assert what the client actually sent (protocol

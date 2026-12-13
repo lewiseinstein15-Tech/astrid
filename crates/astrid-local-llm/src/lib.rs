@@ -426,7 +426,9 @@ impl TextGen for LocalEngine {
         // suppresses the very identifiers a tool call must copy out of it
         // (a prompt-seeded window made Hammer answer `[{"name": "", ""}]`).
         let mut recent: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
-        for _ in 0..max_new {
+        let start_pos = pos;
+        for (step, _) in (0..max_new).enumerate() {
+            pos = start_pos + step;
             let token = sampler
                 .sample(&penalised(&logits, &recent)?)
                 .map_err(|e| err("sample", e))?;
@@ -458,7 +460,6 @@ impl TextGen for LocalEngine {
                 .and_then(|t| t.squeeze(0))
                 .and_then(|t| t.squeeze(0))
                 .map_err(|e| err("step forward", e))?;
-            pos += 1;
         }
 
         Ok(GenOutput {
@@ -582,7 +583,7 @@ mod tests {
             .expect("wordlevel model");
         let mut tokenizer = tokenizers::Tokenizer::new(model);
         tokenizer.with_pre_tokenizer(Some(
-            tokenizers::pre_tokenizers::whitespace::Whitespace::default(),
+            tokenizers::pre_tokenizers::whitespace::Whitespace,
         ));
         let tok_path = dir.path().join("tokenizer.json");
         tokenizer.save(&tok_path, true).expect("save tokenizer");

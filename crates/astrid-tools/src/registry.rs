@@ -669,7 +669,7 @@ mod tests {
         events
     }
 
-    fn count<'a>(events: &'a [Event], pred: impl Fn(&Event) -> bool + Copy) -> usize {
+    fn count(events: &[Event], pred: impl Fn(&Event) -> bool + Copy) -> usize {
         events.iter().filter(|e| pred(e)).count()
     }
 

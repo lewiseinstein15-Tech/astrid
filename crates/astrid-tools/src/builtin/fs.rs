@@ -194,8 +194,7 @@ impl Tool for FsLs {
         let path = opt_str(self.name(), args, "path")?.unwrap_or_else(|| ".".to_string());
         let depth = opt_usize(self.name(), args, "depth")?
             .unwrap_or(1)
-            .max(1)
-            .min(LS_MAX_DEPTH);
+            .clamp(1, LS_MAX_DEPTH);
         let resolved = resolve_within(&ctx.confinement_root, &path)?;
 
         let mut lines: Vec<String> = Vec::new();
@@ -292,8 +291,7 @@ impl Tool for FsGrep {
         let path = opt_str(self.name(), args, "path")?.unwrap_or_else(|| ".".to_string());
         let max_results = opt_usize(self.name(), args, "max_results")?
             .unwrap_or(GREP_MAX_RESULTS)
-            .max(1)
-            .min(GREP_MAX_RESULTS);
+            .clamp(1, GREP_MAX_RESULTS);
         let re = regex::Regex::new(&pattern).map_err(|e| Error::ToolRefused {
             tool: self.name().to_string(),
             reason: format!("invalid regex: {e}"),

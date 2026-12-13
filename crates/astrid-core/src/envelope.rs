@@ -230,7 +230,7 @@ mod tests {
     fn all_fourteen_channels_exist_and_roundtrip() {
         assert_eq!(Channel::ALL.len(), 14, "§Q lists 14 channels");
         for c in Channel::ALL {
-            assert_eq!(c.as_str().len() > 0, true);
+            assert!(!c.as_str().is_empty());
             let json = serde_json::to_string(&c).unwrap();
             let back: Channel = serde_json::from_str(&json).unwrap();
             assert_eq!(back, c);

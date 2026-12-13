@@ -665,6 +665,9 @@ impl ProviderLadder {
 
 #[cfg(test)]
 mod tests {
+    // Tests build configs as "default, then set the few fields this case
+    // cares about" — clearer to read than a 20-field struct literal.
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use crate::chat::{ChatMessage, ToolSpec};
 

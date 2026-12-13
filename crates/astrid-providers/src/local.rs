@@ -46,7 +46,6 @@ fn shared_engine(gguf: &Path) -> Engine {
 
 pub struct LocalProvider {
     gguf: PathBuf,
-    tokenizer: PathBuf,
     max_tokens: usize,
     temperature: f32,
     /// Prompt characters the turn may use, derived from the model's context.
@@ -72,14 +71,13 @@ impl LocalProvider {
         protocol: RungProtocol,
     ) -> Self {
         let gguf = gguf.into();
-        let tokenizer = tokenizer.into();
-        let (load_gguf, load_tokenizer) = (gguf.clone(), tokenizer.clone());
+        let load_tokenizer = tokenizer.into();
+        let load_gguf = gguf.clone();
         let engine = shared_engine(&gguf);
         let template = chat_template(&gguf).ok().flatten();
         let max_tokens = max_tokens.clamp(16, 2048) as usize;
         Self {
             gguf,
-            tokenizer,
             max_tokens,
             temperature,
             budget_chars: prompt_budget(n_ctx, max_tokens),
@@ -138,7 +136,6 @@ impl LocalProvider {
     ) -> Self {
         Self {
             gguf: label.to_path_buf(),
-            tokenizer: PathBuf::new(),
             max_tokens: max_tokens.clamp(16, 2048) as usize,
             temperature,
             budget_chars: PROMPT_CHAR_BUDGET,

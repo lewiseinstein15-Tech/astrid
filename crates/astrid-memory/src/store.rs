@@ -116,7 +116,7 @@ fn comma_list(value: Option<&String>) -> Vec<String> {
     value
         .map(|s| {
             s.split(',')
-                .map(|p| unquote(p))
+                .map(unquote)
                 .filter(|p| !p.is_empty())
                 .collect()
         })

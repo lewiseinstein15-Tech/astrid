@@ -47,6 +47,9 @@ pub struct CapabilityEntry {
     pub updated_at: String,
 }
 
+// A flat data-entry helper: 12 positional fields mirror the registry
+// row exactly; a struct here would just restate the same 12 fields.
+#[allow(clippy::too_many_arguments)]
 fn entry(
     id: &str,
     name: &str,

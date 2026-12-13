@@ -3,8 +3,18 @@
 
 use astrid_core::Event;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::{broadcast, mpsc};
+
+/// #8: the audit log rotates instead of growing forever. A device's
+/// sessions append thousands of lines; past 8 MiB the file is renamed to
+/// `.1` (the previous `.1` is dropped) and a fresh one starts. One
+/// predecessor is kept — the audit trail stays inspectable without the
+/// disk cost of an unbounded log.
+const ROTATE_AT_BYTES: u64 = 8 * 1024 * 1024;
+/// Check the size only every N appends (a stat per event would tax the
+/// hot path for nothing; the overshoot between checks is bounded).
+const ROTATE_CHECK_EVERY: u64 = 128;
 
 pub struct EventPump {
     pub tx: mpsc::Sender<Event>,
@@ -29,14 +39,48 @@ impl EventPump {
                 .append(true)
                 .open(&event_log)
                 .ok();
+            let mut since_check: u64 = 0;
             let _ = append_event(&mut file, &session_started);
             while let Some(ev) = rx.recv().await {
                 let _ = btx.send(ev.clone());
                 let _ = append_event(&mut file, &ev);
+                // #8 rotation: stat the size only every N appends, then
+                // rotate past the cap, keeping one predecessor.
+                since_check += 1;
+                if since_check >= ROTATE_CHECK_EVERY {
+                    since_check = 0;
+                    if file_size(&event_log) > ROTATE_AT_BYTES {
+                        rotate(&event_log);
+                        file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&event_log)
+                            .ok();
+                    }
+                }
             }
         });
         (Self { tx, btx }, brx)
     }
+}
+
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Rename `events.jsonl` to `events.jsonl.1`, dropping the old `.1`. A
+/// rename is atomic on POSIX; a reader holding the old fd keeps reading
+/// the renamed file to its end.
+fn rotate(path: &Path) {
+    let _ = std::fs::rename(
+        path,
+        path.with_extension("jsonl.1"),
+    );
+    tracing::info!(
+        log = %path.display(),
+        cap_bytes = ROTATE_AT_BYTES,
+        "event log rotated"
+    );
 }
 
 fn append_event(file: &mut Option<std::fs::File>, ev: &Event) -> std::io::Result<()> {
@@ -114,4 +158,46 @@ pub fn outcome_text(o: &astrid_core::TurnOutcome) -> String {
 /// True when a turn has reached its terminal event.
 pub fn is_turn_end(ev: &Event) -> bool {
     matches!(ev, Event::TurnCompleted { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_replaces_the_predecessor_and_starts_fresh() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let log = dir.path().join("events.jsonl");
+        // An old predecessor and a live log both exist.
+        std::fs::write(dir.path().join("events.jsonl.1"), "old-rotated\n").unwrap();
+        std::fs::write(&log, "one\ntwo\n").unwrap();
+        rotate(&log);
+        assert!(
+            !log.exists(),
+            "the live log is renamed away, a fresh one starts on next append"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("events.jsonl.1")).unwrap(),
+            "one\ntwo\n",
+            "the predecessor slot carries the rotated log"
+        );
+        // The next append creates the fresh file through the same code the
+        // pump uses.
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .ok();
+        assert!(append_event(&mut file, &Event::SessionEnded { session_id: "s".into() }).is_ok());
+        assert!(log.exists());
+    }
+
+    #[test]
+    fn rotating_without_a_predecessor_just_renames() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let log = dir.path().join("events.jsonl");
+        std::fs::write(&log, "x\n").unwrap();
+        rotate(&log);
+        assert!(dir.path().join("events.jsonl.1").exists());
+    }
 }

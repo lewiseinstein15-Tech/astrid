@@ -11,7 +11,7 @@ ships no module that the binary does not load.
 
 | Jexi concept | Astrid form | What changed |
 |---|---|---|
-| Event stream + tool receipts (`tool.started/completed/failed`) | 14-event frozen taxonomy in `astrid-core::events`, append-only `events.jsonl` | One wire format everywhere (Jexi had two: server `tool.start/result` vs console `tool.started/completed`) |
+| Event stream + tool receipts (`tool.started/completed/failed`) | 14-event frozen taxonomy in `astrid-core::events`, append-only `events.jsonl` (rotated at 8 MiB, one predecessor kept) | One wire format everywhere (Jexi had two: server `tool.start/result` vs console `tool.started/completed`) |
 | Five-verb memory protocol (recall/remember/entity/synthesize/forget) | `astrid-memory` protocol v1, same verbs, frozen | Markdown store with sha256 manifest; two Jexi memory systems (Phase-17 JSONL + Phase-28 brain) merged into one |
 | Permission gates: plan gate → PreToolUse hook → permission gate → RiskGuard → ring guard → approval | Same six-step pipeline in `astrid-tools` | Risk classes named for what they protect (safe/medium/high/external); terminal-input classified like code execution, closing the `terminal_send` bypass class |
 | Provider ladder with cooldowns, keyless floor, `local_only` hermetic switch | `astrid-providers` | Locality decided by endpoint, not key absence (Jexi's NetworkPolicy lesson, kept) |

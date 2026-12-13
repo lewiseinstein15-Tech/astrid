@@ -210,7 +210,7 @@ impl MemoryKernel {
             return Ok(Tombstone {
                 id: page.id.clone(),
                 reason: page.forgotten_reason.clone().unwrap_or_default(),
-                at: page.forgotten_at.clone().unwrap_or_else(|| ids::now_iso()),
+                at: page.forgotten_at.clone().unwrap_or_else(ids::now_iso),
             });
         }
         let now = ids::now_iso();
@@ -814,10 +814,10 @@ mod tests {
         let root = temp_root("reopen");
         let id = {
             let kernel = MemoryKernel::open(&root).unwrap();
-            let id = kernel
+            
+            kernel
                 .remember("Persistent", "state survives reopening", "note")
-                .unwrap();
-            id
+                .unwrap()
         };
         // Drop a foreign page file on disk, then reopen.
         std::fs::write(

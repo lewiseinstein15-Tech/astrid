@@ -75,7 +75,8 @@ impl Palette {
     /// Style for a tool receipt line, keyed by tool-name prefix. Unknown
     /// prefixes fall back to the accent color so nothing renders invisible.
     pub fn tool_color(self, tool: &str) -> Color {
-        let c = if tool.starts_with("fs_") {
+        
+        if tool.starts_with("fs_") {
             self.tool_fs
         } else if tool.starts_with("shell_") {
             self.tool_shell
@@ -95,8 +96,7 @@ impl Palette {
             self.tool_plugin
         } else {
             self.accent
-        };
-        c
+        }
     }
 }
 

@@ -900,7 +900,7 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     for (family, tools) in grouped_tools(&m.status.tool_names) {
         let color = m.pal.tool_color(&tools[0]);
         rail.push(Line::from(vec![
-            Span::styled(format!("  ● "), Style::default().fg(color)),
+            Span::styled("  ● ".to_string(), Style::default().fg(color)),
             Span::styled(
                 format!("{family} ({})", tools.len()),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -1220,8 +1220,8 @@ mod tests {
         assert!(joined.contains("• second bullet"), "bullet: {joined}");
         assert!(joined.contains("│ code line"), "code: {joined}");
         assert!(joined.contains("❝ quoted"), "quote: {joined}");
-        assert!(joined.contains("**bold**") == false, "bold markers must be consumed: {joined}");
-        assert!(joined.contains("`code`") == false, "code ticks consumed: {joined}");
+        assert!(!joined.contains("**bold**"), "bold markers must be consumed: {joined}");
+        assert!(!joined.contains("`code`"), "code ticks consumed: {joined}");
         // spans actually styled: bold span exists
         let bold_spans = block.iter().flat_map(|l| l.spans.iter())
             .any(|s| s.style.add_modifier.contains(ratatui::style::Modifier::BOLD) && s.content == "bold");

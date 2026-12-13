@@ -371,7 +371,7 @@ impl Provider for OpenAICompatProvider {
                             .filter_map(|c| {
                                 let function = c.function.as_ref()?;
                                 Some(ToolCall {
-                                    id: c.id.clone().unwrap_or_else(|| String::new()),
+                                    id: c.id.clone().unwrap_or_else(String::new),
                                     name: function.name.clone().unwrap_or_default(),
                                     arguments_json: function.arguments.clone().unwrap_or_default(),
                                 })

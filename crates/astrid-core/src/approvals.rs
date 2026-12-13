@@ -99,7 +99,7 @@ mod tests {
         let (tx2, _rx2) = oneshot::channel();
         assert!(!bridge.register("turn", "{}", tx2));
         assert!(bridge.respond(true));
-        assert_eq!(rx.await.unwrap(), true);
+        assert!(rx.await.unwrap());
         assert!(!bridge.is_pending());
     }
 }

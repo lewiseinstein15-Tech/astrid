@@ -44,8 +44,7 @@ impl Tool for ShellRun {
         let timeout_ms = opt_usize(self.name(), args, "timeout_ms")?
             .map(|ms| ms as u64)
             .unwrap_or(DEFAULT_TIMEOUT_MS)
-            .max(100)
-            .min(MAX_TIMEOUT_MS);
+            .clamp(100, MAX_TIMEOUT_MS);
 
         // Phase 5 sandbox: the command runs with cwd INSIDE the app sandbox
         // folder, and an explicit absolute path outside it is refused here,

@@ -1,13 +1,15 @@
 //! astrid — the binary. TUI by default; `ask`, `eval`, `doctor` headless.
 
-mod doctor;
-mod eval;
-mod eventlog;
-mod session;
+// One live path (#8): the bin drives the SAME modules the ffi bridge
+// embeds — session/eventlog/doctor/eval live in the lib target, so there
+// is exactly one compiled copy of the turn pipeline.
+use astrid::doctor;
+use astrid::eval;
+use astrid::eventlog;
+use astrid::session::{HeadlessApproval, Session};
 
 use anyhow::Result;
 use clap::Parser;
-use session::{HeadlessApproval, Session};
 
 #[derive(Parser)]
 #[command(
@@ -190,16 +192,11 @@ async fn ask_main(prompt: &str, yes: bool) -> Result<()> {
     // collect the transcript while the turn runs
     let collector = tokio::spawn(async move {
         let mut lines = Vec::new();
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let done = eventlog::is_turn_end(&ev);
-                    lines.push(eventlog::render_event(&ev));
-                    if done {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        while let Ok(ev) = rx.recv().await {
+            let done = eventlog::is_turn_end(&ev);
+            lines.push(eventlog::render_event(&ev));
+            if done {
+                break;
             }
         }
         lines
