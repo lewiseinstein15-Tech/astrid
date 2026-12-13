@@ -115,13 +115,104 @@ fun bytesLabel(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+/**
+ * The fresh-conversation hero (#3): an agent reporting for duty with its
+ * LIVE runtime facts — provider ladder, backend, memory, tools, skills,
+ * approval profile — plus starter prompts that fill the composer on tap,
+ * and quick actions. Every value comes from `bridge.readyState()` (read
+ * from the core session itself), so the card can never drift into
+ * marketing copy; if the call fails, the old one-line hint remains.
+ */
+@Composable
+fun ReadyHero(
+    bridge: Bridge,
+    onStarter: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onOpenMemory: () -> Unit,
+) {
+    val rs = remember { runCatching { bridge.readyState() }.getOrNull() }
+    Card(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (rs == null) {
+            KitText(
+                "Say hello, or hand me real work. Everything runs in the Rust core on this device.",
+                TextMuted, 14, FontWeight.Medium
+            )
+            return@Card
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(AccentGreen)
+            Spacer(Modifier.width(8.dp))
+            KitText(
+                "${'$'}{rs.agentName.uppercase()} · READY FOR WORK",
+                AccentGreen, 16, FontWeight.Bold, spacing = 2,
+                modifier = Modifier.testTag("hero/title")
+            )
+        }
+        KitText(rs.greetingLine, TextMuted, 13, FontWeight.Normal)
+        SectionLabel("RUNTIME · LIVE", AccentGreen)
+        val facts = listOf(
+            "provider" to rs.providerDesc,
+            "backend" to rs.backend,
+            "memory" to "${'$'}{rs.memoryPages} pages",
+            "tools" to "${'$'}{rs.toolCount} registered",
+            "skills" to "${'$'}{rs.skillCount} bundled",
+            "profile" to rs.profile,
+        )
+        for ((label, value) in facts) {
+            Row {
+                KitText(label, TextMuted, 12, FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                KitText(value, TextPrimary, 12, FontWeight.Medium)
+            }
+        }
+        SectionLabel("STARTERS · TAP TO FILL", AccentGreen)
+        for (starter in rs.starters) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tinted(AccentGreen))
+                    .clickable { onStarter(starter) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("hero/starter")
+            ) {
+                KitText(starter, AccentGreen, 13, FontWeight.Medium)
+            }
+        }
+        SectionLabel("QUICK ACTIONS", AccentOrange)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tinted(AccentOrange))
+                    .clickable { onNewChat() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("hero/new-chat")
+            ) {
+                KitText("＋ new chat", AccentOrange, 12, FontWeight.SemiBold)
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tinted(AccentOrange))
+                    .clickable { onOpenMemory() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("hero/open-memory")
+            ) {
+                KitText("❐ memory", AccentOrange, 12, FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
 @Composable
 fun ChatScreen(
     bridge: Bridge,
     chatEpoch: Int = 0,
     onMenu: () -> Unit = {},
     onModelClick: () -> Unit = {},
-    onNewChat: () -> Unit = {}
+    onNewChat: () -> Unit = {},
+    onOpenMemory: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val info = remember { bridge.appInfo() }
@@ -464,12 +555,12 @@ fun ChatScreen(
             }
             if (messages.isEmpty()) {
                 item {
-                    Card {
-                        KitText(
-                            "Say hello, or hand me real work. Everything runs in the Rust core on this device.",
-                            TextMuted, 14, FontWeight.Medium
-                        )
-                    }
+                    ReadyHero(
+                        bridge = bridge,
+                        onStarter = { composerText = it },
+                        onNewChat = onNewChat,
+                        onOpenMemory = onOpenMemory,
+                    )
                 }
             }
             items(

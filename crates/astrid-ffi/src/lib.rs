@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{Store, now_ms};
 use uniffi::Record;
+use chrono::Local;
+use astrid_core::{SmallTalkFacts, SmallTalkPicker};
 
 pub use browser::{BrowserAct, BrowserCapabilities, BrowserEval, BrowserFfiError, BrowserFrame, BrowserPage};
 pub use store::{CapabilityRecord, ChatMessageRecord, ChatSessionRecord, ConnectorRecord, EventRecord, PhotoRecord, RuleRecord, TaskRecord, UploadRecord};
@@ -56,6 +58,32 @@ pub struct BackendInfo {
     pub model: String,
     pub has_session_key: bool,
     pub has_llm_key: bool,
+}
+
+/// #3: the "agent ready to work" hero state for the fresh-conversation
+/// pane. Every fact is read from the live core session — provider ladder,
+/// backend, memory, tools, skills, approval profile — so the card can never
+/// drift into marketing copy. `greeting_line` is drawn from the small-talk
+/// pool (varied, time-flavored, live-facts fill) and `starters` are the
+/// suggested prompts the UI renders as click-to-fill chips.
+#[derive(Debug, Clone, Record)]
+pub struct ReadyState {
+    pub agent_name: String,
+    pub version: String,
+    /// `native` or `openhands`.
+    pub backend: String,
+    /// The live provider ladder description.
+    pub provider_desc: String,
+    pub memory_pages: u32,
+    pub tool_count: u32,
+    pub skill_count: u32,
+    pub agent_count: u32,
+    /// Active approval profile (`auto` by default).
+    pub profile: String,
+    /// Varied, time-flavored greeting from the small-talk pool.
+    pub greeting_line: String,
+    /// Suggested starter prompts, click-to-fill in the UI.
+    pub starters: Vec<String>,
 }
 
 /// Whether the configured agent server can actually be reached from this
@@ -1219,6 +1247,67 @@ impl Bridge {
 
     pub fn greeting(&self) -> String {
         format!("Astrid core {} ready", env!("ASTRID_VERSION"))
+    }
+
+    /// #3: the hero state for the fresh-conversation pane — an agent
+    /// reporting for duty with LIVE runtime facts: backend, provider
+    /// ladder, memory pages, tool/skill/agent counts, approval profile, a
+    /// varied time-flavored greeting, and starter prompts. Read from the
+    /// core session itself, never hardcoded.
+    pub fn ready_state(&self) -> Result<ReadyState, BridgeError> {
+        self.core_call(|core| {
+            let s = &core.session;
+            let hour: Option<u8> = Local::now().format("%H").to_string().parse().ok();
+            let facts = SmallTalkFacts {
+                agent_name: &s.cfg.agent_name,
+                provider_desc: &s.provider_desc,
+                memory_pages: s.memory.page_count(),
+                hour,
+            };
+            ReadyState {
+                agent_name: s.cfg.agent_name.clone(),
+                version: env!("ASTRID_VERSION").into(),
+                backend: match s.cfg.agent.backend {
+                    AgentBackend::Native => "native",
+                    AgentBackend::Openhands => "openhands",
+                }
+                .to_string(),
+                provider_desc: s.provider_desc.clone(),
+                memory_pages: s.memory.page_count() as u32,
+                tool_count: s.registry.names().len() as u32,
+                skill_count: s.skills.list().len() as u32,
+                agent_count: s.roster.agents().len() as u32,
+                profile: s.cfg.permissions.as_str().to_string(),
+                greeting_line: SmallTalkPicker::new().reply("hello", &facts),
+                starters: vec![
+                    "What can you do?".into(),
+                    "Run ls in the sandbox and show me the receipts".into(),
+                    "Remember that I prefer concise answers".into(),
+                ],
+            }
+        })
+    }
+
+    /// #3: a fresh conversation exists the moment the app opens — no stale
+    /// transcript, no extra tap. If the active session already exists and is
+    /// empty, it IS the fresh chat (no row pile-up across restarts); if the
+    /// active session carries a transcript from the last run, a new empty
+    /// chat becomes the active one.
+    pub fn ensure_fresh_chat(&self) -> Result<ChatSessionRecord, BridgeError> {
+        let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
+        if let Some(id) = map_store(s.kv_get(ACTIVE_SESSION_KV))? {
+            if let Ok(id) = id.parse::<i64>() {
+                // An empty active session is already a fresh conversation.
+                if map_store(s.recent_messages(id, 1))?.is_empty() {
+                    if let Ok(rows) = s.list_sessions() {
+                        if let Some(row) = rows.into_iter().find(|r| r.id == id) {
+                            return Ok(row);
+                        }
+                    }
+                }
+            }
+        }
+        self.new_chat()
     }
 
     /// The configured agent runtime and whether its secrets resolve.
@@ -3307,6 +3396,61 @@ mod tests {
     fn greeting_carries_the_version() {
         let b = Bridge::new();
         assert!(b.greeting().contains(env!("ASTRID_VERSION")));
+    }
+
+    #[test]
+    fn ready_state_reports_live_core_facts() {
+        // #3: the hero card is built from the LIVE core session — agent
+        // name, backend, profile, tool/skill counts, a filled greeting.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let b = Bridge::with_core(
+            dir.path().join("astrid.db").to_string_lossy().into_owned(),
+            dir.path().join("data").to_string_lossy().into_owned(),
+        )
+        .expect("bridge");
+        let rs = b.ready_state().expect("ready state");
+        assert_eq!(rs.agent_name, "Astrid");
+        assert_eq!(rs.backend, "native");
+        assert_eq!(rs.profile, "auto");
+        assert!(rs.tool_count >= 20, "the builtin registry is live");
+        assert!(rs.skill_count >= 5, "bundled skills are live");
+        assert_eq!(rs.version, env!("ASTRID_VERSION"));
+        assert!(!rs.provider_desc.is_empty());
+        assert!(
+            !rs.greeting_line.is_empty(),
+            "the greeting line must be a real sentence"
+        );
+        assert!(
+            !rs.greeting_line.contains('{'),
+            "no raw placeholders in the hero: {}",
+            rs.greeting_line
+        );
+        assert!(rs.starters.len() >= 3, "starters for click-to-fill");
+        assert!(rs.starters.iter().all(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn ensure_fresh_chat_lands_in_a_new_empty_conversation() {
+        // #3 acceptance: cold start lands directly in a usable NEW
+        // conversation — and re-opens do not pile up empty chat rows.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let b = Bridge::with_core(db, data).expect("bridge");
+        // 1. First open: no active chat -> one is created, empty.
+        let first = b.ensure_fresh_chat().expect("fresh chat");
+        assert_eq!(first.message_count, 0);
+        // 2. Re-open with no messages: the SAME chat — no pile-up.
+        let second = b.ensure_fresh_chat().expect("fresh chat");
+        assert_eq!(first.id, second.id, "an empty chat is reused");
+        assert_eq!(b.chat_sessions().expect("sessions").len(), 1);
+        // 3. After a real exchange, the next open starts a NEW fresh chat
+        //    (no stale transcript), and the old one stays in the list.
+        b.send_message("hello".into()).expect("turn");
+        let third = b.ensure_fresh_chat().expect("fresh chat");
+        assert_ne!(third.id, first.id, "a transcripted chat is not reused");
+        assert_eq!(third.message_count, 0);
+        assert_eq!(b.chat_sessions().expect("sessions").len(), 2);
     }
     #[test]
     fn approval_reads_answer_while_the_turn_holds_the_core_mutex() {

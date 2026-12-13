@@ -4,7 +4,7 @@
 
 use crate::ApprovalBridge;
 use crate::theme::{self, Palette};
-use astrid_core::{Event, NarrationKind, TurnOutcome};
+use astrid_core::{Event, NarrationKind, SmallTalkFacts, SmallTalkPicker, TurnOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
@@ -109,10 +109,18 @@ struct Model {
     turn_active: bool,
     input: String,
     pending_approval: Option<(String, String)>,
+    turns_seen: bool,
     last_outcome: Option<String>,
     model_calls_total: usize,
     tool_calls_total: usize,
 }
+
+/// Starter prompts shown in the welcome pane; keys 1-3 fill the input.
+const STARTERS: [&str; 3] = [
+    "what tools do you have?",
+    "run ls in the sandbox and show me the receipts",
+    "remember that I prefer concise answers",
+];
 
 impl Model {
     fn new(status: TuiStatus) -> Self {
@@ -130,6 +138,7 @@ impl Model {
             follow_tail: true,
             ticks: 0,
             turn_active: false,
+            turns_seen: false,
             input: String::new(),
             pending_approval: None,
             last_outcome: None,
@@ -370,6 +379,7 @@ fn apply_event(m: &mut Model, ev: Event) -> bool {
         Event::TurnStarted { input_preview, .. } => {
             m.flush_stream();
             m.turn_active = true;
+            m.turns_seen = true;
             m.follow_tail = true;
             m.push(ratatui::text::Line::styled(
                 format!("you ▸ {input_preview}"),
@@ -578,6 +588,19 @@ async fn handle_key(
                 approvals.respond(c == 'y');
                 return false;
             }
+            // Welcome-pane starters: press 1-3 to fill the input, then Enter
+            // to send. Only before the first turn and only into an empty
+            // input, so ordinary typing is never hijacked.
+            if !m.turns_seen && m.input.is_empty() {
+                if let Some(idx) = c
+                    .to_digit(10)
+                    .map(|d| d as usize)
+                    .filter(|d| *d >= 1 && *d <= STARTERS.len())
+                {
+                    m.input = STARTERS[idx - 1].to_string();
+                    return false;
+                }
+            }
             m.input.push(c);
             false
         }
@@ -616,6 +639,80 @@ fn spawn_input_thread(key_tx: mpsc::Sender<UiKey>) {
 }
 
 /// The dynamic tail of the transcript: reasoning indicator + live stream.
+/// The welcome pane: an agent reporting for duty with the LIVE runtime
+/// facts (issue #3) — provider ladder, backend, memory, tools, skills,
+/// approval profile — plus starter prompts. Every line is built from
+/// `TuiStatus`, so it can never drift into marketing copy; the palette is
+/// whatever `/theme` currently selects, so a switch updates it live.
+fn hero_lines(m: &Model) -> Vec<ratatui::text::Line<'static>> {
+    use ratatui::style::{Modifier, Style};
+    use ratatui::text::{Line, Span};
+    let s = &m.status;
+    let backend = s.managed_by.clone().unwrap_or_else(|| "native".to_string());
+    let greeting = SmallTalkPicker::new().reply(
+        "hello",
+        &SmallTalkFacts {
+            agent_name: &s.agent_name,
+            provider_desc: &s.provider_desc,
+            memory_pages: s.memory_pages,
+            hour: chrono::Local::now().format("%H").to_string().parse().ok(),
+        },
+    );
+    let mut out = Vec::new();
+    out.push(Line::from(vec![
+        Span::styled("◆ ", Style::default().fg(m.pal.accent)),
+        Span::styled(
+            format!("{} READY FOR WORK", s.agent_name.to_uppercase()),
+            Style::default()
+                .fg(m.pal.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  ◇ awaiting task", m.pal.dim()),
+    ]));
+    out.push(Line::styled(greeting, m.pal.fg(m.pal.assistant)));
+    out.push(Line::styled("", m.pal.dim()));
+    out.push(Line::styled(
+        "── runtime, live ──",
+        Style::default().fg(m.pal.accent).add_modifier(Modifier::BOLD),
+    ));
+    for (label, value) in [
+        ("provider ", s.provider_desc.clone()),
+        ("backend  ", backend),
+        ("memory   ", format!("{} pages", s.memory_pages)),
+        ("tools    ", format!("{} registered", s.tool_names.len())),
+        ("skills   ", format!("{} bundled", s.skill_count)),
+        ("profile  ", s.profile.clone()),
+    ] {
+        out.push(Line::from(vec![
+            Span::styled(label, m.pal.dim()),
+            Span::styled(value, m.pal.fg(m.pal.info)),
+        ]));
+    }
+    out.push(Line::styled("", m.pal.dim()));
+    out.push(Line::styled(
+        "── starters (press 1-3 to fill) ──",
+        Style::default().fg(m.pal.accent).add_modifier(Modifier::BOLD),
+    ));
+    for (i, starter) in STARTERS.iter().enumerate() {
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("{} ", i + 1),
+                Style::default().fg(m.pal.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(*starter, m.pal.fg(m.pal.user)),
+        ]));
+    }
+    out.push(Line::styled("", m.pal.dim()));
+    out.push(Line::from(vec![
+        Span::styled("quick actions  ", m.pal.dim()),
+        Span::styled(
+            "/memory /tools /skills /help · /theme switches palette live",
+            m.pal.fg(m.pal.info),
+        ),
+    ]));
+    out
+}
+
 fn display_lines(m: &Model) -> Vec<ratatui::text::Line<'static>> {
     let mut out = m.lines.clone();
     if !m.thinking_buf.is_empty() {
@@ -687,7 +784,16 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     f.render_widget(Paragraph::new(header), rows[0]);
 
     // ---- transcript (tail-following) ----
-    let content = display_lines(m);
+    // Before the first turn: the welcome pane — an agent reporting for
+    // duty with its own live facts (never marketing copy), themed, and
+    // replaced by the transcript as soon as work starts.
+    let content = if m.turns_seen {
+        display_lines(m)
+    } else {
+        let mut hero = hero_lines(m);
+        hero.extend(display_lines(m));
+        hero
+    };
     let pane_w = cols[0].width.saturating_sub(2);
     let pane_h = cols[0].height.saturating_sub(2) as usize;
     let total_h = wrapped_height(&content, pane_w);
@@ -1025,6 +1131,61 @@ mod tests {
 
     fn line_text(l: &Line) -> String {
         l.spans.iter().map(|s| s.content.to_string()).collect()
+    }
+
+    #[test]
+    fn welcome_pane_carries_the_live_runtime_facts() {
+        // #3: the hero is built from TuiStatus only — no hardcoded facts
+        // that could drift, no raw placeholders, all six facts present.
+        let mut m = model();
+        m.status.provider_desc = "kilo-auto/free, then the offline agent".into();
+        m.status.memory_pages = 7;
+        m.status.tool_names = (0..28).map(|i| format!("tool_{i}")).collect();
+        m.status.skill_count = 8;
+        let hero = hero_lines(&m);
+        let joined = hero
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("ASTRID READY FOR WORK"), "{joined}");
+        assert!(joined.contains("kilo-auto/free, then the offline agent"));
+        assert!(joined.contains("native"), "backend line: {joined}");
+        assert!(joined.contains("7 pages"));
+        assert!(joined.contains("28 registered"));
+        assert!(joined.contains("8 bundled"));
+        assert!(joined.contains("auto"), "profile: {joined}");
+        for s in STARTERS {
+            assert!(joined.contains(s), "starter `{s}` missing: {joined}");
+        }
+        assert!(
+            !joined.contains('{') && !joined.contains('}'),
+            "no raw placeholders: {joined}"
+        );
+        assert!(!m.turns_seen, "the hero shows before the first turn");
+    }
+
+    #[tokio::test]
+    async fn starter_keys_fill_the_input_only_before_the_first_turn() {
+        // #3: press 1-3 to fill a starter; once a turn has started the digit
+        // is ordinary typing again.
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let approvals = Arc::new(crate::ApprovalBridge::new());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut m = model();
+        assert!(!m.turns_seen);
+        handle_key(UiKey::Char('1'), &mut m, &tx, &approvals, &cancel).await;
+        assert_eq!(m.input, STARTERS[0], "digit 1 fills the first starter");
+        handle_key(UiKey::Esc, &mut m, &tx, &approvals, &cancel).await; // clears
+        assert!(m.input.is_empty());
+        m.turns_seen = true;
+        handle_key(UiKey::Char('1'), &mut m, &tx, &approvals, &cancel).await;
+        assert_eq!(m.input, "1", "after the first turn, digits are typing");
+        // Empty input but no hero: digits also type normally mid-session.
+        m.input.clear();
+        m.turns_seen = true;
+        handle_key(UiKey::Char('2'), &mut m, &tx, &approvals, &cancel).await;
+        assert_eq!(m.input, "2");
     }
 
     #[test]

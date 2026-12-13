@@ -12,6 +12,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.astrid_ffi.Bridge
 
 /**
@@ -98,6 +101,18 @@ fun AstridApp(bridge: Bridge) {
     // reloads the transcript from the core on change.
     var chatEpoch by remember { mutableIntStateOf(0) }
 
+    // #3: a fresh conversation exists the moment the app opens — no stale
+    // transcript from the last run, no extra tap to start chatting. An
+    // already-empty active chat is reused (no row pile-up across restarts);
+    // a transcripted one is left in the session list and a NEW chat becomes
+    // active.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { bridge.ensureFreshChat() }
+        }
+        chatEpoch++
+    }
+
     fun open(s: Screen) {
         screen = s
         drawerOpen = false
@@ -133,6 +148,10 @@ fun AstridApp(bridge: Bridge) {
                     runCatching { bridge.newChat() }
                     chatEpoch++
                     runCatching { bridge.appendEvent("chat.new", "new chat started") }
+                },
+                onOpenMemory = {
+                    open(Screen.Memory)
+                    runCatching { bridge.appendEvent("hero.open-memory", "memory") }
                 }
             )
             Screen.LiveTrace -> LiveTraceScreen(bridge, onMenu = { drawerOpen = true })
