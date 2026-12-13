@@ -29,8 +29,11 @@ mockups:
 3. **Receipts for everything.** Every tool call emits `tool.started` /
    `tool.completed` / `tool.failed` with redacted arguments, a result preview,
    duration, and risk — persisted to an append-only event log.
-4. **Deny by default.** Tools are risk-classified (safe / medium / high /
-   external); high and external tools need explicit approval. Filesystem
+4. **Deny by default, but never cry wolf.** Tools are risk-classified (safe /
+   medium / high / external). The daily loop — build, test, run your own
+   scripts, commit — runs without a tap; only genuinely dangerous commands
+   (`rm -rf`, `git push`, `git reset --hard`, `curl|sh`, …) need explicit
+   approval, and a granted approval is remembered for the session. Filesystem
    tools are confined to the session root, and the browser refuses the phone's
    own network.
 5. **Frozen small protocols.** Five-verb memory v1, 14-event receipt taxonomy

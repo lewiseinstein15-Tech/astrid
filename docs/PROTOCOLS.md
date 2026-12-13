@@ -59,10 +59,26 @@ PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted`
 
 ## 4. Risk ladder & permission profiles v1
 
-- Classes: `Safe` (read-only) → `Medium` (writes Astrid-owned data) →
+- Classes: `Safe` (read-only) → `Medium` (writes Astrid-owned data, and
+  shell commands that only build, test, or work the local git tree) →
   `High` (code execution) → `External` (network egress).
-- Profiles: `readonly` (Safe only), `auto` (default: Safe/Medium run, High and
-  External ask), `full` (everything runs; developer profile, warned at startup).
+- Profiles: `readonly` (Safe only), `auto` (default: Safe/Medium/External
+  run; only genuinely dangerous commands ask — see below), `full` (everything
+  runs; developer profile, warned at startup).
+- The dangerous-command approval list (the user decides, every time):
+  `rm -rf`, `git push` (plain or `--force`), `git reset --hard`,
+  `git clean -f`, `git checkout -- .` / `git restore .` (mass discard),
+  `chmod -R` / `chown -R`, `kill -9`, and `curl|sh` pipes. Never approvable:
+  `sudo`, `mkfs`, `dd if=`, fork bombs, `shutdown`/`reboot`/`halt`/`poweroff`.
+- Session approval memory: an approval granted once is remembered for the
+  session for that exact call signature; a different command line still asks,
+  and denials are never remembered. The memory lives in RAM only and clears
+  with the session.
+- The daily loop — `cargo build/test`, `npm test`, `make`, `go test`, running
+  the user's own scripts, `git add/commit/clone/fetch` — classifies Medium and
+  runs without a tap. That is deliberate: prompts that fire on every command
+  train the user to tap through, which is how the one prompt that matters
+  stops being read.
 - Path confinement: every filesystem tool resolves through
   `confinement::resolve_within(root, path)` — canonicalized, segment-boundary
   checked, no `..` escape, symlink-resolved.

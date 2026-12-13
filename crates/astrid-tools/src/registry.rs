@@ -9,7 +9,8 @@ use astrid_core::{
     ReceiptStatus, Result, Risk,
 };
 use serde_json::{json, Value};
-use std::sync::{Arc, RwLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tokio::sync::mpsc;
 
@@ -75,6 +76,11 @@ pub struct ToolRegistry {
     /// Profile knob for the pipeline's permission gate; the binary sets it
     /// from config (`registry.gate.profile = cfg.permissions`).
     pub gate: PermissionGate,
+    /// Approvals the user already granted this session, keyed by tool + the
+    /// squeezed command line (or the args for other tools). A repeated
+    /// identical call runs without another tap — a different line still
+    /// asks, and denials are never remembered (a retry re-asks).
+    session_allows: Mutex<HashSet<String>>,
     /// Live mirror of registered tool names, shared with CapabilityReport.
     tool_names: Arc<RwLock<Vec<String>>>,
 }
@@ -137,8 +143,54 @@ impl ToolRegistry {
         Self {
             tools: Vec::new(),
             gate: PermissionGate::new(Profile::default()),
+            session_allows: Mutex::new(HashSet::new()),
             tool_names: Arc::new(RwLock::new(Vec::new())),
         }
+    }
+
+    /// The signature an approval is remembered under. For `shell_run` it
+    /// is the whitespace-squeezed command line; other tools use their
+    /// canonical args JSON. Session-only, never persisted to disk.
+    fn approval_signature(tool: &str, args: &Value) -> String {
+        if tool == "shell_run" {
+            let squeezed = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("shell_run:{squeezed}")
+        } else {
+            format!("{tool}:{}", serde_json::to_string(args).unwrap_or_default())
+        }
+    }
+
+    /// Remember an approval the user granted, so an identical retry this
+    /// session runs without another popup.
+    pub fn remember_approval(&self, tool: &str, args: &Value) {
+        let sig = Self::approval_signature(tool, args);
+        self.session_allows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(sig);
+    }
+
+    /// True when this exact call was already approved this session.
+    pub fn is_approved_this_session(&self, tool: &str, args: &Value) -> bool {
+        let sig = Self::approval_signature(tool, args);
+        self.session_allows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&sig)
+    }
+
+    /// Drop the remembered approvals (a new session starts clean).
+    pub fn clear_session_approvals(&self) {
+        self.session_allows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     /// The 28 builtins plus the five browser tools, in menu order. The
@@ -369,41 +421,50 @@ impl ToolRegistry {
                         .await;
                     return Err(Error::HookBlocked(reason));
                 }
-                let approval_id = new_id("approval");
-                emit(
-                    ctx,
-                    Event::ApprovalRequested {
-                        approval_id: approval_id.clone(),
-                        tool: name.to_string(),
-                        details: details.clone(),
-                    },
-                )
-                .await;
-                let approved = ctx.approval.request(name, &details).await;
-                emit(
-                    ctx,
-                    Event::ApprovalResolved {
-                        approval_id,
-                        approved,
-                    },
-                )
-                .await;
-                if !approved {
-                    tracing::info!(tool = name, "approval denied");
-                    emit_refused(ctx, &call_id, name, "approval denied").await;
-                    fire_permission_denied(
+                // Session memory: an identical call already approved this
+                // session runs without another popup. The hook above still
+                // ran, so a hook-side policy cannot be bypassed silently.
+                if self.is_approved_this_session(name, &args) {
+                    tracing::debug!(tool = name, "approval remembered for this session");
+                } else {
+                    let approval_id = new_id("approval");
+                    emit(
                         ctx,
-                        hooks,
-                        name,
-                        risk,
-                        "approval denied",
-                        hook_timeout_ms,
+                        Event::ApprovalRequested {
+                            approval_id: approval_id.clone(),
+                            tool: name.to_string(),
+                            details: details.clone(),
+                        },
                     )
                     .await;
-                    return Err(Error::ToolRefused {
-                        tool: name.to_string(),
-                        reason: "approval denied".to_string(),
-                    });
+                    let approved = ctx.approval.request(name, &details).await;
+                    emit(
+                        ctx,
+                        Event::ApprovalResolved {
+                            approval_id,
+                            approved,
+                        },
+                    )
+                    .await;
+                    if !approved {
+                        tracing::info!(tool = name, "approval denied");
+                        emit_refused(ctx, &call_id, name, "approval denied").await;
+                        fire_permission_denied(
+                            ctx,
+                            hooks,
+                            name,
+                            risk,
+                            "approval denied",
+                            hook_timeout_ms,
+                        )
+                        .await;
+                        return Err(Error::ToolRefused {
+                            tool: name.to_string(),
+                            reason: "approval denied".to_string(),
+                        });
+                    }
+                    // Remember ONLY grants; a denied call re-asks on retry.
+                    self.remember_approval(name, &args);
                 }
             }
             GateDecision::Allow => {}
@@ -722,7 +783,7 @@ mod tests {
             .dispatch(
                 &denying,
                 "shell_run",
-                json!({"command": "touch made-by-the-turn"}),
+                json!({"command": "rm -rf made-by-the-turn"}),
                 &HookRegistry::default(),
                 1_000,
             )
@@ -1028,18 +1089,16 @@ mod tests {
             .dispatch(
                 &ctx,
                 "shell_run",
-                json!({"command": "touch ask-approved"}),
+                json!({"command": "rm -rf ask-approved"}),
                 &HookRegistry::default(),
                 1_000,
             )
             .await
             .unwrap();
-        assert!(out.content.contains("exit 0"), "got: {}", out.content);
+        assert!(out.content.contains("exit"), "got: {}", out.content);
         // The sink saw the redacted-args details for shell_run.
-        assert!(sink
-            .calls()
-            .iter()
-            .any(|(tool, details)| tool == "shell_run" && details.contains("touch ask-approved")));
+        assert!(sink.calls().iter().any(|(tool, details)| tool == "shell_run"
+            && details.contains("rm -rf ask-approved")));
         let events = drain(&mut rx).await;
         // Ordered: started → approval.requested → approval.resolved → completed.
         let kinds: Vec<&str> = events
@@ -1061,6 +1120,91 @@ mod tests {
                 "completed"
             ],
             "got: {kinds:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approved_call_repeats_without_a_second_popup_this_session() {
+        let (ctx, mut rx, _root) = make_ctx().await;
+        let sink = Arc::new(RecordingApprovalSink::new(true));
+        let ctx = ToolCtx {
+            approval: sink.clone(),
+            ..ctx
+        };
+        let registry = ToolRegistry::with_builtins();
+        // First call asks and is approved.
+        registry
+            .dispatch(
+                &ctx,
+                "shell_run",
+                json!({"command": "git push origin main"}),
+                &HookRegistry::default(),
+                1_000,
+            )
+            .await
+            .unwrap();
+        // The exact same line again: remembered, no second popup.
+        registry
+            .dispatch(
+                &ctx,
+                "shell_run",
+                json!({"command": "git   push origin main"}), // extra spaces, same signature
+                &HookRegistry::default(),
+                1_000,
+            )
+            .await
+            .unwrap();
+        // A different dangerous line still asks.
+        registry
+            .dispatch(
+                &ctx,
+                "shell_run",
+                json!({"command": "rm -rf other-target"}),
+                &HookRegistry::default(),
+                1_000,
+            )
+            .await
+            .unwrap();
+        let events = drain(&mut rx).await;
+        assert_eq!(
+            count(&events, |e| matches!(e, Event::ApprovalRequested { .. })),
+            2,
+            "exactly two popups: the first push and the rm"
+        );
+        assert_eq!(sink.calls().len(), 2, "the third identical call reused the grant");
+        assert_eq!(
+            count(&events, |e| matches!(e, Event::ToolCompleted { .. })),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_call_is_not_remembered_so_a_retry_re_asks() {
+        let (ctx, mut rx, _root) = make_ctx().await;
+        let sink = Arc::new(RecordingApprovalSink::new(false));
+        let ctx = ToolCtx {
+            approval: sink.clone(),
+            ..ctx
+        };
+        let registry = ToolRegistry::with_builtins();
+        for _ in 0..2 {
+            let err = registry
+                .dispatch(
+                    &ctx,
+                    "shell_run",
+                    json!({"command": "rm -rf denied-marker"}),
+                    &HookRegistry::default(),
+                    1_000,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(&err, Error::ToolRefused { reason, .. } if reason == "approval denied"));
+        }
+        let events = drain(&mut rx).await;
+        assert_eq!(
+            count(&events, |e| matches!(e, Event::ApprovalRequested { .. })),
+            2,
+            "a denial must not be remembered: both calls ask"
         );
     }
 

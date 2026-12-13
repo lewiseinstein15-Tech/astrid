@@ -86,16 +86,19 @@ tool call args
 [3] permission gate ..... deny-by-default grant + risk ceiling per profile
 [4] RiskGuard ........... classifies the ACTUAL args (rm -rf, curl|sh, …)
 [5] ring guard .......... sandbox < container < host; high-risk needs ring ≥ level
-[6] approval ............ high/external tools pause the turn; TUI renders an
-                          approval row; deny → receipt `refused`
+[6] approval ............ genuinely dangerous commands pause the turn
+                          (rm -rf, git push, git reset --hard, curl|sh, …);
+                          an approval granted once is remembered for the
+                          session; deny → receipt `refused`
 [7] execute ............. the real tool, under path confinement
 [8] receipt ............. tool.started → tool.completed / tool.failed /
                           tool.refused, with redacted args + duration
 ```
 
-Risk ladder: `Safe` (read-only) → `Medium` (writes Astrid's own data) →
-`High` (code execution) → `External` (network egress). Profiles:
-`readonly`, `auto` (default; asks for high/external), `full` (dev only).
+Risk ladder: `Safe` (read-only) → `Medium` (writes Astrid's own data, plus
+build/test/local-git shell commands) → `High` (code execution) → `External`
+(network egress). Profiles: `readonly`, `auto` (default; the daily loop runs
+without a tap, only the dangerous-command list asks), `full` (dev only).
 
 ## 4. Memory (astrid-memory)
 

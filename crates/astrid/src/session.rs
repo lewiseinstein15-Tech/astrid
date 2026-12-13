@@ -1702,7 +1702,7 @@ mod tests {
         let phase1 = format!(
             "{}\n{}\n{}\n{}",
             sse_delta("{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"shell_run\",\"arguments\":\"\"}}]}"),
-            sse_delta("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"mkdir approval-777\\\"}\"}}]}"),
+            sse_delta("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"rm -rf approval-777\\\"}\"}}]}"),
             sse_finish("tool_calls"),
             "data: [DONE]"
         );
