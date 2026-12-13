@@ -293,7 +293,12 @@ class AstridUiTest {
             messages[messages.size - 2].role,
         )
         assertEquals("assistant", messages[messages.size - 1].role)
-        assertTrue("reply must mention Astrid", messages.last().text.contains("Astrid"))
+        // #5: small-talk replies come from the rotating pool — pin the
+        // contract (a persisted, non-empty assistant reply), not one string.
+        assertTrue(
+            "reply must be a real answer",
+            messages.last().text.trim().length >= 8
+        )
     }
 
     @Test

@@ -143,7 +143,7 @@ fun ReadyHero(
             Dot(AccentGreen)
             Spacer(Modifier.width(8.dp))
             KitText(
-                "${'$'}{rs.agentName.uppercase()} · READY FOR WORK",
+                "${rs.agentName.uppercase()} · READY FOR WORK",
                 AccentGreen, 16, FontWeight.Bold, spacing = 2,
                 modifier = Modifier.testTag("hero/title")
             )
@@ -153,9 +153,9 @@ fun ReadyHero(
         val facts = listOf(
             "provider" to rs.providerDesc,
             "backend" to rs.backend,
-            "memory" to "${'$'}{rs.memoryPages} pages",
-            "tools" to "${'$'}{rs.toolCount} registered",
-            "skills" to "${'$'}{rs.skillCount} bundled",
+            "memory" to "${rs.memoryPages} pages",
+            "tools" to "${rs.toolCount} registered",
+            "skills" to "${rs.skillCount} bundled",
             "profile" to rs.profile,
         )
         for ((label, value) in facts) {

@@ -57,11 +57,11 @@ object LocalModelDownloader {
         // truncated .part that later reads as a corrupted model.
         val stat = android.os.StatFs(dir.absolutePath)
         val free = stat.availableBytes
-        val need = model.bytes + 16_000_000L // the tokenizer and write slack
+        val need = model.bytes.toLong() + 16_000_000L // the tokenizer and write slack
         if (free < need) {
             throw IOException(
-                "Not enough space for ${'$'}{model.name}: need ${'$'}{mb(need)}, " +
-                "have ${'$'}{mb(free)} free"
+                "Not enough space for \${model.name}: need \${mb(need)}, " +
+                "have \${mb(free)} free"
             )
         }
         val gguf = File(dir, "${model.id}.gguf")

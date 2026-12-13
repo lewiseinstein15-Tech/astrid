@@ -13,6 +13,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -315,18 +316,11 @@ class TurnStreamTest {
                 firstTokenTimeoutSecs = 5uL,
             )
             configureRung(bridge, server.port, null)
-            // The bridge-level turn hits the LIVE approval bridge (no popup
-            // exists here): answer it programmatically, exactly what the
-            // popup's Approve button does.
-            thread(isDaemon = true) {
-                repeat(100) {
-                    if (runCatching { bridge.approvalRequest() }.getOrNull() != null) {
-                        runCatching { bridge.resolveApproval(true) }
-                        return@thread
-                    }
-                    Thread.sleep(50)
-                }
-            }
+            // #4: `echo ... > out.txt; cat out.txt` is a BENIGN write inside
+            // the sandbox — the dangerous-only gate runs it FREE (no
+            // approval_requested anymore; the approval path itself is
+            // pinned by ApprovalFlowTest with a genuinely dangerous
+            // command).
             val reply = bridge.sendMessage("run the echo")
             val stream = drainAll(bridge)
             assertTrue(
@@ -334,10 +328,8 @@ class TurnStreamTest {
                 stream.contains("tool_started")
             )
             assertTrue("tool_completed must reach the ring", stream.contains("tool_completed"))
-            // The status line ("Waiting for your approval") reads this event;
-            // if it is missing from the ring the wait is invisible.
-            assertTrue(
-                "approval_requested must reach the ring, drained: ${stream.take(2600)}",
+            assertFalse(
+                "a benign write must NOT ask for approval (#4), drained: ${stream.take(2600)}",
                 stream.contains("approval_requested"),
             )
             assertTrue("the output must be in the stream", stream.contains("marker-77"))

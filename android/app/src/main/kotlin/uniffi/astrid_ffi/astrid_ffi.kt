@@ -777,6 +777,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_delete_rule(
     ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_ensure_fresh_chat(
+    ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_envelope_count(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_event_count(
@@ -820,6 +822,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_probe_backend(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_provider(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_ready_state(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_recent_events(
     ): Int
@@ -868,6 +872,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_astrid_ffi_checksum_method_bridge_skills(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_stop_turn(
+    ): Int
+    external fun uniffi_astrid_ffi_checksum_method_bridge_synthesize_outgoing_chat(
     ): Int
     external fun uniffi_astrid_ffi_checksum_method_bridge_tasks(
     ): Int
@@ -980,6 +986,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_delete_rule(`ptr`: Long,`id`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_astrid_ffi_fn_method_bridge_ensure_fresh_chat(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_envelope_count(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_astrid_ffi_fn_method_bridge_event_count(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1023,6 +1031,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_probe_backend(`ptr`: Long,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_provider(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_astrid_ffi_fn_method_bridge_ready_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_recent_events(`ptr`: Long,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1071,6 +1081,8 @@ internal object UniffiLib {
     external fun uniffi_astrid_ffi_fn_method_bridge_skills(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_astrid_ffi_fn_method_bridge_stop_turn(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_astrid_ffi_fn_method_bridge_synthesize_outgoing_chat(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_astrid_ffi_fn_method_bridge_tasks(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1271,6 +1283,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_delete_rule() and 0xFFFF) != 48449) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_ensure_fresh_chat() and 0xFFFF) != 14371) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_envelope_count() and 0xFFFF) != 24073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1313,10 +1328,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_net_selftest() and 0xFFFF) != 52573) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_new_chat() and 0xFFFF) != 28021) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_new_chat() and 0xFFFF) != 3853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_open_session() and 0xFFFF) != 41476) {
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_open_session() and 0xFFFF) != 35864) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_permissions_profile() and 0xFFFF) != 27928) {
@@ -1335,6 +1350,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_provider() and 0xFFFF) != 30357) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_ready_state() and 0xFFFF) != 26441) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_recent_events() and 0xFFFF) != 38671) {
@@ -1407,6 +1425,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_stop_turn() and 0xFFFF) != 62429) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_astrid_ffi_checksum_method_bridge_synthesize_outgoing_chat() and 0xFFFF) != 46029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_astrid_ffi_checksum_method_bridge_tasks() and 0xFFFF) != 38795) {
@@ -2045,6 +2066,15 @@ public interface BridgeInterface {
     fun `deleteRule`(`id`: kotlin.Long): kotlin.Boolean
     
     /**
+     * #3: a fresh conversation exists the moment the app opens — no stale
+     * transcript, no extra tap. If the active session already exists and is
+     * empty, it IS the fresh chat (no row pile-up across restarts); if the
+     * active session carries a transcript from the last run, a new empty
+     * chat becomes the active one.
+     */
+    fun `ensureFreshChat`(): ChatSessionRecord
+    
+    /**
      * Build 1: how many radar-Q envelopes are persisted.
      */
     fun `envelopeCount`(): kotlin.ULong
@@ -2112,11 +2142,14 @@ public interface BridgeInterface {
     
     /**
      * Start a new chat: a fresh persisted session row becomes the active one.
+     * The outgoing chat's transcript is digested into memory first (#2), so
+     * the conversation survives the switch as recallable summary pages.
      */
     fun `newChat`(): ChatSessionRecord
     
     /**
-     * Make a persisted session the active chat.
+     * Make a persisted session the active chat. The outgoing chat's
+     * transcript is digested into memory first (#2).
      */
     fun `openSession`(`id`: kotlin.Long)
     
@@ -2144,6 +2177,15 @@ public interface BridgeInterface {
     fun `probeBackend`(`baseUrl`: kotlin.String): BackendProbe
     
     fun `provider`(): ProviderRecord
+    
+    /**
+     * #3: the hero state for the fresh-conversation pane — an agent
+     * reporting for duty with LIVE runtime facts: backend, provider
+     * ladder, memory pages, tool/skill/agent counts, approval profile, a
+     * varied time-flavored greeting, and starter prompts. Read from the
+     * core session itself, never hardcoded.
+     */
+    fun `readyState`(): ReadyState
     
     fun `recentEvents`(`limit`: kotlin.UInt): List<EventRecord>
     
@@ -2279,6 +2321,13 @@ public interface BridgeInterface {
      * deltas and steps; a waiting approval also ends. Safe to call any time.
      */
     fun `stopTurn`()
+    
+    /**
+     * #2: digest the ACTIVE chat's transcript into a memory summary page,
+     * once per chat (a KV marker guards the double-digest). The Rust core
+     * session outlives the chat row; the memory root is the durable part.
+     */
+    fun `synthesizeOutgoingChat`()
     
     fun `tasks`(): List<TaskRecord>
     
@@ -2805,6 +2854,27 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 
     
     /**
+     * #3: a fresh conversation exists the moment the app opens — no stale
+     * transcript, no extra tap. If the active session already exists and is
+     * empty, it IS the fresh chat (no row pile-up across restarts); if the
+     * active session carries a transcript from the last run, a new empty
+     * chat becomes the active one.
+     */
+    @Throws(BridgeException::class)override fun `ensureFreshChat`(): ChatSessionRecord {
+            return FfiConverterTypeChatSessionRecord.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_ensure_fresh_chat(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Build 1: how many radar-Q envelopes are persisted.
      */
     @Throws(BridgeException::class)override fun `envelopeCount`(): kotlin.ULong {
@@ -3046,6 +3116,8 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     
     /**
      * Start a new chat: a fresh persisted session row becomes the active one.
+     * The outgoing chat's transcript is digested into memory first (#2), so
+     * the conversation survives the switch as recallable summary pages.
      */
     @Throws(BridgeException::class)override fun `newChat`(): ChatSessionRecord {
             return FfiConverterTypeChatSessionRecord.lift(
@@ -3062,7 +3134,8 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
 
     
     /**
-     * Make a persisted session the active chat.
+     * Make a persisted session the active chat. The outgoing chat's
+     * transcript is digested into memory first (#2).
      */
     @Throws(BridgeException::class)override fun `openSession`(`id`: kotlin.Long)
         = 
@@ -3165,6 +3238,27 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCallWithError(BridgeException) { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_provider(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * #3: the hero state for the fresh-conversation pane — an agent
+     * reporting for duty with LIVE runtime facts: backend, provider
+     * ladder, memory pages, tool/skill/agent counts, approval profile, a
+     * varied time-flavored greeting, and starter prompts. Read from the
+     * core session itself, never hardcoded.
+     */
+    @Throws(BridgeException::class)override fun `readyState`(): ReadyState {
+            return FfiConverterTypeReadyState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(BridgeException) { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_ready_state(
         it,
         _status)
 }
@@ -3610,6 +3704,23 @@ open class Bridge: Disposable, AutoCloseable, BridgeInterface
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_astrid_ffi_fn_method_bridge_stop_turn(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * #2: digest the ACTIVE chat's transcript into a memory summary page,
+     * once per chat (a KV marker guards the double-digest). The Rust core
+     * session outlives the chat row; the memory root is the durable part.
+     */override fun `synthesizeOutgoingChat`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_astrid_ffi_fn_method_bridge_synthesize_outgoing_chat(
         it,
         _status)
 }
@@ -4676,7 +4787,8 @@ data class LadderRungRecord (
     var `desc`: kotlin.String
     , 
     /**
-     * True for the built-in keyless lanes (kilo-auto/free, pollinations).
+     * True for the built-in keyless lanes (kilo-auto/free, pollinations,
+     * llm7, ovhcloud).
      */
     var `builtin`: kotlin.Boolean
     
@@ -4801,6 +4913,12 @@ data class LocalTestRecord (
     var `ms`: kotlin.ULong
     , 
     var `tokens`: kotlin.ULong
+    , 
+    /**
+     * #6: completion tokens per second — the "Test this model" card shows
+     * the real speed, not a guess.
+     */
+    var `tokensPerSec`: kotlin.Double
     
 ){
     
@@ -4820,19 +4938,22 @@ public object FfiConverterTypeLocalTestRecord: FfiConverterRustBuffer<LocalTestR
             FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterDouble.read(buf),
         )
     }
 
     override fun allocationSize(value: LocalTestRecord) = (
             FfiConverterString.allocationSize(value.`text`) +
             FfiConverterULong.allocationSize(value.`ms`) +
-            FfiConverterULong.allocationSize(value.`tokens`)
+            FfiConverterULong.allocationSize(value.`tokens`) +
+            FfiConverterDouble.allocationSize(value.`tokensPerSec`)
     )
 
     override fun write(value: LocalTestRecord, buf: ByteBuffer) {
             FfiConverterString.write(value.`text`, buf)
             FfiConverterULong.write(value.`ms`, buf)
             FfiConverterULong.write(value.`tokens`, buf)
+            FfiConverterDouble.write(value.`tokensPerSec`, buf)
     }
 }
 
@@ -5131,6 +5252,112 @@ public object FfiConverterTypeProviderRecord: FfiConverterRustBuffer<ProviderRec
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`model`, buf)
             FfiConverterBoolean.write(value.`hasKey`, buf)
+    }
+}
+
+
+
+/**
+ * #3: the "agent ready to work" hero state for the fresh-conversation
+ * pane. Every fact is read from the live core session — provider ladder,
+ * backend, memory, tools, skills, approval profile — so the card can never
+ * drift into marketing copy. `greeting_line` is drawn from the small-talk
+ * pool (varied, time-flavored, live-facts fill) and `starters` are the
+ * suggested prompts the UI renders as click-to-fill chips.
+ */
+data class ReadyState (
+    var `agentName`: kotlin.String
+    , 
+    var `version`: kotlin.String
+    , 
+    /**
+     * `native` or `openhands`.
+     */
+    var `backend`: kotlin.String
+    , 
+    /**
+     * The live provider ladder description.
+     */
+    var `providerDesc`: kotlin.String
+    , 
+    var `memoryPages`: kotlin.UInt
+    , 
+    var `toolCount`: kotlin.UInt
+    , 
+    var `skillCount`: kotlin.UInt
+    , 
+    var `agentCount`: kotlin.UInt
+    , 
+    /**
+     * Active approval profile (`auto` by default).
+     */
+    var `profile`: kotlin.String
+    , 
+    /**
+     * Varied, time-flavored greeting from the small-talk pool.
+     */
+    var `greetingLine`: kotlin.String
+    , 
+    /**
+     * Suggested starter prompts, click-to-fill in the UI.
+     */
+    var `starters`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeReadyState: FfiConverterRustBuffer<ReadyState> {
+    override fun read(buf: ByteBuffer): ReadyState {
+        return ReadyState(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ReadyState) = (
+            FfiConverterString.allocationSize(value.`agentName`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`backend`) +
+            FfiConverterString.allocationSize(value.`providerDesc`) +
+            FfiConverterUInt.allocationSize(value.`memoryPages`) +
+            FfiConverterUInt.allocationSize(value.`toolCount`) +
+            FfiConverterUInt.allocationSize(value.`skillCount`) +
+            FfiConverterUInt.allocationSize(value.`agentCount`) +
+            FfiConverterString.allocationSize(value.`profile`) +
+            FfiConverterString.allocationSize(value.`greetingLine`) +
+            FfiConverterSequenceString.allocationSize(value.`starters`)
+    )
+
+    override fun write(value: ReadyState, buf: ByteBuffer) {
+            FfiConverterString.write(value.`agentName`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`backend`, buf)
+            FfiConverterString.write(value.`providerDesc`, buf)
+            FfiConverterUInt.write(value.`memoryPages`, buf)
+            FfiConverterUInt.write(value.`toolCount`, buf)
+            FfiConverterUInt.write(value.`skillCount`, buf)
+            FfiConverterUInt.write(value.`agentCount`, buf)
+            FfiConverterString.write(value.`profile`, buf)
+            FfiConverterString.write(value.`greetingLine`, buf)
+            FfiConverterSequenceString.write(value.`starters`, buf)
     }
 }
 

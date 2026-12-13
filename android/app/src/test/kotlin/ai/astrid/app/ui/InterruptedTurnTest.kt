@@ -2,6 +2,7 @@ package ai.astrid.app.ui
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -16,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import uniffi.astrid_ffi.Bridge
 
 /**
@@ -24,6 +26,7 @@ import uniffi.astrid_ffi.Bridge
  * once instead of leaving the question unanswered with no explanation.
  */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp")
 class InterruptedTurnTest {
 
@@ -52,10 +55,31 @@ class InterruptedTurnTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("chat/interrupted").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("chat/interrupted").assertIsDisplayed()
-        compose.onNodeWithTag("chat/interrupted-retry").assertIsDisplayed()
+        // #3 grew the welcome hero, so the banner may start below the fold,
+        // and the LazyColumn composes its items on demand — settle the
+        // layout first (a laid-out banner), then scroll it into view.
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("chat/interrupted", useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .any { it.boundsInRoot.height > 0 }
+        }
+        compose.onNodeWithTag("chat/interrupted").performScrollTo()
+        compose.waitForIdle()
+        // This rule has no Activity host, so the root window is empty and
+        // assertIsDisplayed() can never pass (the activity-based suites
+        // carry that check). Here the meaningful assertions are: the banner
+        // is COMPOSED with real on-screen bounds, and the dismiss flow
+        // works.
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("chat/interrupted").fetchSemanticsNodes()
+                .any { it.boundsInRoot.height > 0 && it.boundsInRoot.top >= 0f }
+        }
+        compose.onNodeWithTag("chat/interrupted-retry").assertExists()
         compose.onNodeWithTag("chat/interrupted-dismiss").performClick()
-        compose.onAllNodesWithTag("chat/interrupted").assertCountEquals(0)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("chat/interrupted").fetchSemanticsNodes().isEmpty()
+        }
 
         // Consumed: a second launch must not repeat the line.
         assertTrue(Diagnostics.interruptedTurn(context) == null)

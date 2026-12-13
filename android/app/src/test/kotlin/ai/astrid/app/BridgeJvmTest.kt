@@ -121,8 +121,11 @@ class BridgeJvmTest {
             // a JVM unit test must answer from the local kernel, never the net.
             bridge.setLadder(listOf("offline"))
             val reply = bridge.sendMessage("hi")
+            // #5: the small-talk lane answers from a rotating pool, so the
+            // exact wording varies — pin the CONTRACT, not one string: a
+            // substantial reply from the local kernel, zero model calls.
             assertTrue(
-                reply.reply.contains("Astrid"),
+                reply.reply.trim().length >= 8,
                 "the kernel gate must answer small talk from the core, got: ${reply.reply}"
             )
             assertEquals(
