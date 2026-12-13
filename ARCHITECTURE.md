@@ -111,6 +111,15 @@ Markdown-first, rebuildable-from-repo, the part of Jexi's brain that worked:
 - Retrieval is **BM25-lite + recency + exact-phrase boost**, merged with a
   deterministic RRF fusion, with per-stage scores attached to results — the
   honest, dependency-free subset of Jexi's hybrid search.
+- **Conversations become memory** (#2): at session end the transcript is
+  auto-synthesized into a `summaries/` digest page (headline as the title,
+  session id in `sources:` and the body), so later sessions recall what was
+  discussed without an explicit `remember`. The system prompt carries the
+  last three digests as a "recent conversations" block, and every recall
+  that feeds the prompt is receipted as a narration line. On Android the
+  outgoing chat's transcript is digested on chat switch (once per chat,
+  KV-marked). Nothing is deleted to make this work: `forget` still
+  tombstones, history still stays.
 
 ## 5. Workforce (astrid-workforce)
 

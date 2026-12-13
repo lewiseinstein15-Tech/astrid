@@ -762,6 +762,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 const PROVIDER_KV: &str = "provider.cfg";
 const ACTIVE_SESSION_KV: &str = "chat.active_session";
+/// KV marker: this chat row already has a memory digest page (#2).
+const DIGESTED_CHAT_KV: &str = "chat.digested";
 const LADDER_KV: &str = "ladder.order";
 /// Whether the browser group is in the tool list. Off until the engine has
 /// proved itself on THIS device: a WebView that misbehaves takes the process
@@ -1297,6 +1299,10 @@ impl Bridge {
     /// active session carries a transcript from the last run, a new empty
     /// chat becomes the active one.
     pub fn ensure_fresh_chat(&self) -> Result<ChatSessionRecord, BridgeError> {
+        // #2: digest the outgoing chat's transcript before handing the
+        // active slot over (also covers app-kill recovery: the next open
+        // digests the last transcript).
+        self.synthesize_outgoing_chat();
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
         if let Some(id) = map_store(s.kv_get(ACTIVE_SESSION_KV))? {
             if let Ok(id) = id.parse::<i64>() {
@@ -1743,7 +1749,10 @@ impl Bridge {
     // ---- chat -----------------------------------------------------------
 
     /// Start a new chat: a fresh persisted session row becomes the active one.
+    /// The outgoing chat's transcript is digested into memory first (#2), so
+    /// the conversation survives the switch as recallable summary pages.
     pub fn new_chat(&self) -> Result<ChatSessionRecord, BridgeError> {
+        self.synthesize_outgoing_chat();
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
         let row = map_store(s.insert_session("New chat"))?;
         map_store(s.kv_set(ACTIVE_SESSION_KV, &row.id.to_string()))?;
@@ -1751,13 +1760,82 @@ impl Bridge {
         Ok(row)
     }
 
+    /// #2: digest the ACTIVE chat's transcript into a memory summary page,
+    /// once per chat (a KV marker guards the double-digest). The Rust core
+    /// session outlives the chat row; the memory root is the durable part.
+    fn synthesize_outgoing_chat(&self) {
+        let Ok(s) = self.store.as_ref().ok_or(BridgeError::NoStore) else {
+            return;
+        };
+        let Ok(active) = self.active_session(s) else {
+            return;
+        };
+        // Already digested: once is enough, and forget stays the only
+        // deletion path — the memory principles are not regressed.
+        let marker = format!("{DIGESTED_CHAT_KV}:{active}");
+        if matches!(s.kv_get(&marker), Ok(Some(_))) {
+            return;
+        }
+        let Ok(messages) = s.recent_messages(active, 200) else {
+            return;
+        };
+        if messages.is_empty() {
+            return;
+        }
+        let mut body = String::new();
+        let headline = messages
+            .iter()
+            .find(|m| m.role == "user")
+            .map(|m| m.text.clone())
+            .unwrap_or_default();
+        if !headline.trim().is_empty() {
+            let head: String = headline.chars().take(400).collect();
+            body.push_str(&format!("{head}\n\n"));
+        }
+        for m in &messages {
+            let who = if m.role == "user" { "user" } else { "astrid" };
+            let text: String = m.text.chars().take(400).collect();
+            body.push_str(&format!("- {who}: {text}\n"));
+        }
+        // The headline rides in the TITLE: recall renders hit titles, so a
+        // later "what did we talk about" sees the subject directly.
+        let title_head: String = headline.chars().take(60).collect();
+        let topic = format!("conversation digest: {title_head}");
+        let ok = self.core_call(|core| {
+            core.session
+                .memory
+                .synthesize(&topic, &[format!("chat-{active}")], &body)
+                .map(|id| {
+                    let _ = (active, id);
+                })
+        });
+        if ok.is_ok() {
+            let _ = s.kv_set(&marker, "1");
+            let _ = self.append_event(
+                "memory.chat_digest".into(),
+                format!("chat {active} -> summary page"),
+            );
+            // The memories() cache is refresh-on-turn; a new digest page
+            // must be visible immediately after the switch that wrote it.
+            let _ = self.core_call(|core| {
+                *self
+                    .memories_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) =
+                    memory_records(core.session.memory.list_pages());
+            });
+        }
+    }
+
     pub fn chat_sessions(&self) -> Result<Vec<ChatSessionRecord>, BridgeError> {
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
         map_store(s.list_sessions())
     }
 
-    /// Make a persisted session the active chat.
+    /// Make a persisted session the active chat. The outgoing chat's
+    /// transcript is digested into memory first (#2).
     pub fn open_session(&self, id: i64) -> Result<(), BridgeError> {
+        self.synthesize_outgoing_chat();
         let s = self.store.as_ref().ok_or(BridgeError::NoStore)?;
         map_store(s.kv_set(ACTIVE_SESSION_KV, &id.to_string()))?;
         self.append_event("chat.open".into(), format!("session {id}"))?;
@@ -3438,6 +3516,48 @@ mod tests {
         );
         assert!(rs.starters.len() >= 3, "starters for click-to-fill");
         assert!(rs.starters.iter().all(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn chat_transcripts_are_digested_into_memory_once() {
+        // #2 on Android: switching away from a chat digests its transcript
+        // into a memory summary page — once (a KV marker guards the repeat).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // Offline-only: no network from a unit test.
+        std::fs::write(
+            data_dir.join("config.toml"),
+            "[providers]\nlocal_only = true\nladder = []\n",
+        )
+        .unwrap();
+        let data = data_dir.to_string_lossy().into_owned();
+        let b = Bridge::with_core(db, data).expect("bridge");
+        b.send_message("my favorite editor is neovim".into()).expect("turn");
+        // Switching to a new chat digests the outgoing transcript.
+        b.new_chat().expect("new chat");
+        let pages = b.memories().expect("memories");
+        assert!(
+            pages.iter().any(|p| p.title.contains("conversation digest")),
+            "a digest page must exist: {pages:?}"
+        );
+        let count_first = pages
+            .iter()
+            .filter(|p| p.title.contains("conversation digest"))
+            .count();
+        // Re-opening the old chat and switching again must NOT double-digest.
+        let sessions = b.chat_sessions().expect("sessions");
+        let old = sessions.iter().max_by_key(|s| s.message_count).expect("old chat");
+        b.open_session(old.id).expect("open old");
+        b.new_chat().expect("new chat again");
+        let count_second = b
+            .memories()
+            .expect("memories")
+            .iter()
+            .filter(|p| p.title.contains("conversation digest"))
+            .count();
+        assert_eq!(count_first, count_second, "the digest is written once per chat");
     }
 
     #[test]

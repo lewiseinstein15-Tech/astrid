@@ -156,7 +156,12 @@ async fn tui_main() -> Result<()> {
     };
 
     let res = astrid_tui::run_app(rx, input_tx, bridge, cancel, status).await;
-    runner.abort();
+    // #2: when the TUI returns it drops input_tx, the runner loop ends, and
+    // session.end() runs — synthesizing this conversation into a memory
+    // digest page before the process exits. A hard abort here would kill
+    // the synthesis on every Ctrl-C quit; instead wait (bounded) for the
+    // runner to finish its end-of-session work.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), runner).await;
     res.map_err(|e| anyhow::anyhow!("{e}"))
 }
 

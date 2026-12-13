@@ -19,7 +19,7 @@ use astrid_tools::{ApprovalSink, DelegateSink, PluginTool, Tool, ToolCtx, ToolOu
 use astrid_core::approvals::ApprovalBridge;
 use astrid_workforce::{Roster, SkillIndex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub struct TurnReport {
@@ -84,6 +84,9 @@ pub struct Session {
     /// #5: the deterministic small-talk pool, rotating so consecutive
     /// greetings never repeat.
     small_talk: SmallTalkPicker,
+    /// #2: this session's (input, answer) pairs, capped, used to auto-
+    /// synthesize a conversation digest page into memory at session end.
+    turns_log: Mutex<Vec<(String, String)>>,
     events: mpsc::Sender<Event>,
     /// 0.1.6.2: the pump's broadcast sender — surfaces subscribe for their
     /// own live cursor (tokio 1.54 Receivers are not Clone; subscribe() is
@@ -254,6 +257,7 @@ impl Session {
             plugin_problems,
             approval_bridge: bridge.clone(),
             small_talk: SmallTalkPicker::new(),
+            turns_log: Mutex::new(Vec::new()),
             events: pump.tx.clone(),
             stream_btx: pump.btx.clone(),
             approval_flow: match headless {
@@ -304,9 +308,11 @@ impl Session {
         self.stream_btx.subscribe()
     }
 
-    /// End the session: fires the `session_end` hook, then emits
-    /// `session.ended`; the pump stops once all senders drop.
+    /// End the session: synthesizes the conversation digest into memory
+    /// (#2), fires the `session_end` hook, then emits `session.ended`; the
+    /// pump stops once all senders drop.
     pub async fn end(&self) {
+        self.auto_synthesize_conversation().await;
         let payload = serde_json::json!({ "session_id": self.session_id });
         let _ = self.run_event_hooks(HookEvent::SessionEnd, &payload).await;
         self.emit(Event::SessionEnded {
@@ -315,8 +321,87 @@ impl Session {
         .await;
     }
 
-    /// Run one user input through the turn pipeline.
+    /// #2: at session end, the conversation itself becomes memory — a
+    /// digest page written through the `synthesize` verb (summaries/), the
+    /// session id in `sources:` and in the body, so later questions like
+    /// "what did we talk about yesterday" resolve via `recall`. Never
+    /// deletes or rewrites anything: forget still tombstones, history stays.
+    async fn auto_synthesize_conversation(&self) {
+        let turns = self
+            .turns_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if turns.is_empty() {
+            return;
+        }
+        let headline = turns
+            .first()
+            .map(|(input, _)| input.clone())
+            .unwrap_or_default();
+        let mut body = String::new();
+        if !headline.trim().is_empty() {
+            body.push_str(&format!("{}\n\n", headline));
+        }
+        for (input, answer) in &turns {
+            body.push_str(&format!("- user: {}\n", input));
+            body.push_str(&format!("- {}: {}\n", self.cfg.agent_name, answer));
+        }
+        body.push_str(&format!(
+            "session_id: {} · date: {} · turns: {}\n",
+            self.session_id,
+            now_iso(),
+            turns.len()
+        ));
+        // The headline rides in the TITLE (not just the body): recall
+        // renders hit titles, so a later "what did we talk about" sees the
+        // subject without opening the page.
+        let title_head: String = headline.chars().take(60).collect();
+        let topic = format!("conversation digest: {title_head}");
+        match self
+            .memory
+            .synthesize(&topic, &[self.session_id.clone()], &body)
+        {
+            Ok(page_id) => {
+                self.emit(Event::NarrationLine {
+                    turn_id: self.session_id.clone(),
+                    kind: NarrationKind::Progress,
+                    text: format!(
+                        "memory: synthesized conversation digest {page_id} from {} turns",
+                        turns.len()
+                    ),
+                })
+                .await;
+            }
+            Err(e) => {
+                tracing::warn!("conversation digest synthesis failed: {e}");
+            }
+        }
+    }
+
+    /// Run one user input through the turn pipeline. The (input, answer)
+    /// pair is appended to the session transcript (#2) so the end-of-session
+    /// synthesis has the raw material, whatever lane answered.
     pub async fn turn(&self, input: &str) -> astrid_core::Result<TurnReport> {
+        let report = self.turn_inner(input).await?;
+        if let Some(answer) = report.answer.as_ref() {
+            if !answer.trim().is_empty() && !input.trim().is_empty() {
+                let mut log = self.turns_log.lock().unwrap_or_else(|e| e.into_inner());
+                const CAP_CHARS: usize = 400;
+                let clip = |t: &str| -> String {
+                    t.chars().take(CAP_CHARS).collect::<String>()
+                };
+                log.push((clip(input), clip(answer)));
+                let len = log.len();
+                if len > 40 {
+                    log.drain(0..len - 40);
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    async fn turn_inner(&self, input: &str) -> astrid_core::Result<TurnReport> {
         let turn_id = new_id("turn");
         let preview: String = input.chars().take(120).collect();
         self.emit(Event::TurnStarted {
@@ -815,6 +900,33 @@ impl Session {
         let mut messages = vec![ChatMessage::user(input.to_string())];
         let tool_specs = self.tool_specs();
 
+        // #2: the memory recall that feeds the system prompt is RECEIPTED —
+        // the transcript shows the recall happened, not silently injected.
+        let memory_hits = self.memory.recall(input, 5).unwrap_or_default();
+        if !memory_hits.is_empty() {
+            let digest_hits = memory_hits
+                .iter()
+                .filter(|h| h.title.contains("conversation digest"))
+                .count();
+            let digest_note = if digest_hits > 0 {
+                format!(
+                    " ({} from earlier conversations)",
+                    digest_hits
+                )
+            } else {
+                String::new()
+            };
+            self.narrate(
+                turn_id,
+                NarrationKind::Progress,
+                format!(
+                    "memory recall: {} page(s) hit{digest_note} — injected into the prompt",
+                    memory_hits.len()
+                ),
+            )
+            .await;
+        }
+
         self.narrate(
             turn_id,
             NarrationKind::Ack,
@@ -844,7 +956,7 @@ impl Session {
             }
 
             let req = ChatRequest {
-                system: self.system_prompt(input),
+                system: self.system_prompt(&memory_hits),
                 messages: messages.clone(),
                 tools: tool_specs.clone(),
                 temperature: 0.2,
@@ -1219,7 +1331,7 @@ impl Session {
         }
     }
 
-    fn system_prompt(&self, input: &str) -> String {
+    fn system_prompt(&self, memory_hits: &[astrid_memory::protocol::RecallHit]) -> String {
         let mut p = String::new();
         p.push_str(&format!(
             "You are {}, a TUI-native agent operating system. \
@@ -1235,14 +1347,29 @@ impl Session {
         for d in self.registry.definitions() {
             p.push_str(&format!("- {} — {}\n", d.name, d.description));
         }
-        let hits = match self.memory.recall(input, 5) {
-            Ok(h) => h,
-            Err(_) => vec![],
-        };
-        if !hits.is_empty() {
+        if !memory_hits.is_empty() {
             p.push_str("\nRelevant memory (five-verb protocol):\n");
-            for h in hits {
+            for h in memory_hits {
                 p.push_str(&format!("- [{}] {}\n", h.id, truncate(&h.snippet, 200)));
+            }
+        }
+        // #2: the last few conversations, digested into summary pages, so
+        // the model knows what was discussed before — time-aware, bounded.
+        let digests: Vec<astrid_memory::protocol::PageSummary> = self
+            .memory
+            .list_pages()
+            .into_iter()
+            .filter(|page| page.kind == "summary" && !page.forgotten)
+            .take(3)
+            .collect();
+        if !digests.is_empty() {
+            p.push_str("\nRecent conversations (auto-digested at session end):\n");
+            for page in &digests {
+                p.push_str(&format!(
+                    "- [{}] {}\n",
+                    truncate(&page.updated_at, 10),
+                    truncate(&page.title, 90)
+                ));
             }
         }
         let skills: Vec<String> = self
@@ -1752,6 +1879,118 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(saw_failed_receipt, "the failure must be receipted");
+    }
+
+    #[tokio::test]
+    async fn conversation_digests_flow_across_sessions() {
+        // #2 acceptance: a fact from session 1 (said, NOT remembered) is
+        // answerable in session 2 through the auto-digested memory page.
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let data_dir = dir.path().join("home");
+
+        // ---- session 1: says something worth remembering, then ends.
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = data_dir.clone();
+        cfg.providers.ladder = Vec::new();
+        cfg.providers.providers.clear();
+        let (a, _rx_a) =
+            Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session A");
+        a.turn("my favorite editor is neovim and my deploy region is eu-central-1")
+            .await
+            .expect("turn A");
+        a.end().await;
+
+        // The digest page landed in memory, referencing the session id.
+        let hits = a.memory.recall("favorite editor", 5).expect("recall");
+        assert!(
+            hits.iter().any(|h| h.snippet.contains("neovim")),
+            "the digest must carry the session-1 fact: {hits:?}"
+        );
+        let pages = a.memory.list_pages();
+        assert!(
+            pages
+                .iter()
+                .any(|p| p.title.contains("conversation digest")),
+            "a digest page must exist: {pages:?}"
+        );
+
+        // ---- session 2: a FRESH session object on the same memory root.
+        let mut cfg_b = AstridConfig::default();
+        cfg_b.data_dir = data_dir.clone();
+        cfg_b.providers.ladder = Vec::new();
+        cfg_b.providers.providers.clear();
+        let (b, _rx_b) =
+            Session::new(cfg_b, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session B");
+        // (a) the system prompt knows the recent conversation.
+        let hits_b = b.memory.recall("anything", 5).expect("recall B");
+        let prompt = b.system_prompt(&hits_b);
+        assert!(
+            prompt.contains("Recent conversations"),
+            "the recent-conversations block must be injected: {prompt}"
+        );
+        // (b) the offline agent answers session-1 facts via mem_recall.
+        let report = b
+            .turn("recall my memory for favorite editor")
+            .await
+            .expect("turn B");
+        let answer = report.answer.unwrap_or_default();
+        assert!(
+            answer.to_lowercase().contains("neovim"),
+            "session 2 must answer session 1's fact, got: {answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_end_synthesizes_and_narrates_the_digest() {
+        // #2: end() writes the digest page and narrates the receipt; an
+        // empty session writes nothing (no digest spam).
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().join("home");
+        cfg.providers.ladder = Vec::new();
+        cfg.providers.providers.clear();
+        let (session, mut rx) =
+            Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session");
+        let before = session.memory.page_count();
+        session
+            .turn("write the file called notes.txt containing hello")
+            .await
+            .expect("turn");
+        session.end().await;
+        let after = session.memory.page_count();
+        assert!(after == before + 1, "digest written: {before} -> {after}");
+        // The synthesis is receipted as a narration. (The eventlog pump
+        // forwards mpsc -> broadcast while the runtime is driven, so yield
+        // a tick before reading the broadcast cursor.)
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut saw_digest_narration = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let Event::NarrationLine { text, .. } = ev {
+                if text.contains("synthesized conversation digest") {
+                    saw_digest_narration = true;
+                }
+            }
+        }
+        assert!(saw_digest_narration, "the digest receipt must be narrated");
+
+        // An empty session ends without writing a digest.
+        let mut cfg2 = AstridConfig::default();
+        cfg2.data_dir = dir.path().join("home2");
+        cfg2.providers.ladder = Vec::new();
+        cfg2.providers.providers.clear();
+        let (empty, _rx2) =
+            Session::new(cfg2, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("empty session");
+        let before2 = empty.memory.page_count();
+        empty.end().await;
+        assert_eq!(empty.memory.page_count(), before2, "no digest for an empty session");
     }
 
     #[tokio::test]
