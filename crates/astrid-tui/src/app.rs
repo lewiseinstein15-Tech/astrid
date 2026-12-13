@@ -85,6 +85,7 @@ fn inline_spans(
     spans
 }
 
+#[derive(Clone)]
 struct Model {
     status: TuiStatus,
     pal: Palette,
@@ -113,6 +114,17 @@ struct Model {
     last_outcome: Option<String>,
     model_calls_total: usize,
     tool_calls_total: usize,
+    /// #9: cumulative wrapped height per line boundary at `wrap_w` —
+    /// `prefix[i]` is the total wrapped height of lines[0..=i]. Appended
+    /// incrementally on push; fully rebuilt only on a width change.
+    wrap_prefix: Vec<usize>,
+    wrap_w: u16,
+    /// #9: draw only when something changed — events, input, scroll, or a
+    /// spinner tick while a turn is busy. Idle frames cost zero.
+    dirty: bool,
+    /// #9: the right rail is static per status/palette/totals — cached and
+    /// rebuilt only when its version key changes.
+    rail_cache: (Vec<ratatui::text::Line<'static>>, u64),
 }
 
 /// Starter prompts shown in the welcome pane; keys 1-3 fill the input.
@@ -144,7 +156,49 @@ impl Model {
             last_outcome: None,
             model_calls_total: 0,
             tool_calls_total: 0,
+            wrap_prefix: Vec::new(),
+            wrap_w: 0,
+            dirty: true,
+            rail_cache: (Vec::new(), u64::MAX),
         }
+    }
+
+    /// #9 (fixes 3+4): the wrapped height of one line at `w` columns.
+    fn line_height(l: &ratatui::text::Line<'_>, w: u16) -> usize {
+        l.width().div_ceil(w.max(1) as usize).max(1)
+    }
+
+    /// #9 (fix 4): keep the wrap prefix-sum in sync at `width` — O(new
+    /// lines) after a push, O(n) only on a resize.
+    fn sync_wrap_prefix(&mut self, width: u16) {
+        if width == 0 {
+            return;
+        }
+        if width != self.wrap_w {
+            self.wrap_w = width;
+            self.wrap_prefix.clear();
+        }
+        let mut total = *self.wrap_prefix.last().unwrap_or(&0);
+        while self.wrap_prefix.len() < self.lines.len() {
+            let h = Self::line_height(&self.lines[self.wrap_prefix.len()], width);
+            total += h;
+            self.wrap_prefix.push(total);
+        }
+        // Truncations (flush_stream drops raw typing lines) rebuild from
+        // scratch — rare, once per turn.
+        if self.wrap_prefix.len() > self.lines.len() {
+            self.wrap_prefix.clear();
+            let mut t = 0;
+            for l in &self.lines {
+                t += Self::line_height(l, width);
+                self.wrap_prefix.push(t);
+            }
+        }
+    }
+
+    /// The line index whose wrapped rows contain `row` (prefix search).
+    fn line_at_row(&self, row: usize) -> usize {
+        self.wrap_prefix.partition_point(|&h| h <= row)
     }
 
     fn push(&mut self, line: ratatui::text::Line<'static>) {
@@ -173,6 +227,245 @@ impl Model {
                 self.push(ratatui::text::Line::styled(done, style));
             }
         }
+    }
+
+    /// #9 (fixes 1+3): the VISIBLE transcript window — only the lines the
+    /// viewport can show, cloned from the tail or around the scroll row.
+    /// Returns (window, wrapped rows to skip inside the first line) so the
+    /// Paragraph renders exactly the rows the old full-content + scroll
+    /// path showed, at O(viewport) instead of O(transcript).
+    fn transcript_window(
+        &mut self,
+        pane_w: u16,
+        pane_h: usize,
+    ) -> (Vec<ratatui::text::Line<'static>>, usize, usize) {
+        self.sync_wrap_prefix(pane_w);
+        // Live tail lines (thinking indicator / streaming cursor) ride
+        // below the transcript; their wrapped heights join the accounting.
+        let mut tail: Vec<ratatui::text::Line<'static>> = Vec::new();
+        if !self.thinking_buf.is_empty() {
+            let head = truncate(&self.thinking_buf, 400);
+            tail.push(ratatui::text::Line::styled(
+                format!("◌ thinking… {head}"),
+                self.pal.italic(self.pal.dim),
+            ));
+        }
+        if self.streaming || !self.stream_buf.is_empty() {
+            tail.push(ratatui::text::Line::styled(
+                format!("▍{}", self.stream_buf),
+                self.pal.italic(self.pal.assistant),
+            ));
+        }
+        let tail_h: usize = tail
+            .iter()
+            .map(|l| Self::line_height(l, pane_w))
+            .sum();
+        let total_h = self
+            .wrap_prefix
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(tail_h);
+        let max_scroll = total_h.saturating_sub(pane_h);
+        if self.follow_tail || self.scroll >= max_scroll {
+            self.follow_tail = true;
+            self.scroll = max_scroll;
+        }
+        // Which wrapped row the window starts at, and which SOURCE line
+        // contains it.
+        let start_row = self.scroll.min(total_h);
+        let start_line = self.line_at_row(start_row);
+        let line_start_row = if start_line == 0 {
+            0
+        } else {
+            self.wrap_prefix[start_line - 1]
+        };
+        let skip_inside = start_row.saturating_sub(line_start_row);
+        // Cover pane_h rows from the window start (plus one margin line so
+        // a partially visible wrapped line is not clipped).
+        let need_rows = pane_h + skip_inside + 1;
+        let mut rows = 0usize;
+        let mut end_line = start_line;
+        while end_line < self.lines.len() && rows < need_rows {
+            rows += Self::line_height(&self.lines[end_line], pane_w);
+            end_line += 1;
+        }
+        if rows < need_rows {
+            // The tail lines extend past the transcript lines.
+            let mut window: Vec<ratatui::text::Line<'static>> =
+                self.lines[start_line..].to_vec();
+            window.extend(tail);
+            return (window, skip_inside, total_h);
+        }
+        (self.lines[start_line..end_line].to_vec(), skip_inside, total_h)
+    }
+
+    /// #9 (fix 5): the rail's own lines. Depends only on static status,
+    /// the palette, and the turn totals — everything else is caching
+    /// (see `rail_lines`).
+    fn build_rail_lines(&self) -> Vec<ratatui::text::Line<'static>> {
+        use ratatui::style::{Modifier, Style};
+        use ratatui::text::{Line, Span};
+    let mut rail: Vec<Line<'static>> = Vec::new();
+    let section = |text: &str| {
+        Line::from(Span::styled(
+            format!("── {text} ──"),
+            Style::default().fg(self.pal.accent).add_modifier(Modifier::BOLD),
+        ))
+    };
+    rail.push(section("session"));
+    rail.push(Line::styled(
+        format!("id      {}", truncate(&self.status.session_id, 26)),
+        self.pal.fg(self.pal.info),
+    ));
+    rail.push(Line::styled(
+        format!("data    {}", self.status.data_dir),
+        self.pal.fg(self.pal.info),
+    ));
+    rail.push(Line::styled(
+        format!("profile {}", self.status.profile),
+        self.pal.fg(self.pal.info),
+    ));
+    rail.push(Line::styled(
+        format!(
+            "backend {}",
+            self.status.managed_by.as_deref().unwrap_or("native")
+        ),
+        self.pal.fg(self.pal.info),
+    ));
+
+    rail.push(section("providers"));
+    for rung in &self.status.ladder_summary {
+        let (name, state) = rung.split_once(": ").unwrap_or((rung.as_str(), "?"));
+        let state_color = match state {
+            "configured" => self.pal.ok,
+            "unconfigured" => self.pal.dim,
+            _ => self.pal.refused,
+        };
+        rail.push(Line::from(vec![
+            Span::styled("  ● ", Style::default().fg(state_color)),
+            Span::styled(
+                truncate(name.split(" @ ").next().unwrap_or(name), 24),
+                self.pal.fg(self.pal.assistant),
+            ),
+            Span::styled(format!(" {state}"), self.pal.fg(state_color)),
+        ]));
+    }
+
+    rail.push(section("capabilities"));
+    if let Some(owner) = &self.status.managed_by {
+        rail.push(Line::styled(
+            "agents · skills · plugins",
+            self.pal.fg(self.pal.info),
+        ));
+        rail.push(Line::styled(
+            format!("managed by {owner}"),
+            self.pal.fg(self.pal.accent),
+        ));
+    } else {
+        rail.push(Line::styled(
+            format!(
+                "agents {} · skills {} · hooks {}",
+                self.status.agent_count, self.status.skill_count, self.status.hook_count
+            ),
+            self.pal.fg(self.pal.info),
+        ));
+    }
+    rail.push(Line::styled(
+        format!(
+            "memory {} pages · turns {}",
+            self.status.memory_pages,
+            self.last_outcome.as_deref().unwrap_or("—")
+        ),
+        self.pal.fg(self.pal.info),
+    ));
+
+    rail.push(section("tools by family"));
+    if self.status.tool_names.is_empty() {
+        rail.push(Line::styled("  none configured", self.pal.dim()));
+    }
+    for (family, tools) in grouped_tools(&self.status.tool_names) {
+        let color = self.pal.tool_color(&tools[0]);
+        rail.push(Line::from(vec![
+            Span::styled("  ● ".to_string(), Style::default().fg(color)),
+            Span::styled(
+                format!("{family} ({})", tools.len()),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {}", truncate(&tools.join(", "), 120)),
+                self.pal.dim(),
+            ),
+        ]));
+    }
+
+    if !self.status.mcp_lines.is_empty() {
+        rail.push(section("mcp servers"));
+        for l in &self.status.mcp_lines {
+            let color = if l.contains("managed by") || l.contains("OpenHands") {
+                self.pal.info
+            } else if l.contains("✓") {
+                self.pal.tool_mcp
+            } else {
+                self.pal.refused
+            };
+            rail.push(Line::from(vec![
+                Span::styled("  ● ", Style::default().fg(color)),
+                Span::styled(truncate(l, 34), self.pal.fg(self.pal.info)),
+            ]));
+        }
+    }
+    if self.status.plugin_count > 0 {
+        rail.push(section("plugins"));
+        rail.push(Line::styled(
+            format!("  {} loaded from plugins/", self.status.plugin_count),
+            self.pal.fg(self.pal.tool_plugin),
+        ));
+    }
+
+    if let Some((tool, details)) = &self.pending_approval {
+        rail.push(Line::from(""));
+        rail.push(Line::styled(
+            format!("? APPROVAL: {tool}"),
+            Style::default()
+                .fg(self.pal.approval)
+                .add_modifier(Modifier::BOLD),
+        ));
+        rail.push(Line::styled(details.clone(), self.pal.fg(self.pal.approval)));
+        rail.push(Line::styled("  y approve · n/esc deny", self.pal.dim()));
+    }
+
+        rail
+    }
+
+
+    /// #9 (fix 5): cached rail — rebuilt only when the version key
+    /// (palette, totals, last outcome) changes.
+    fn rail_lines(&mut self) -> Vec<ratatui::text::Line<'static>> {
+        let version = self.rail_version_key();
+        if self.rail_cache.1 != version {
+            self.rail_cache = (self.build_rail_lines(), version);
+        }
+        self.rail_cache.0.clone()
+    }
+
+    fn rail_version_key(&self) -> u64 {
+        // A stable-enough mix of everything the rail shows that can change.
+        let mut v: u64 = 0xcbf29ce484222325;
+        for part in [
+            self.pal.name.as_bytes(),
+            self.last_outcome.as_deref().unwrap_or("").as_bytes(),
+            self.status.session_id.as_bytes(),
+        ] {
+            for b in part {
+                v ^= *b as u64;
+                v = v.wrapping_mul(0x100000001b3);
+            }
+        }
+        v ^= (self.model_calls_total as u64) << 8;
+        v ^= (self.tool_calls_total as u64) << 24;
+        v ^= self.status.memory_pages as u64;
+        v
     }
 
     /// Close the in-flight answer: drop the raw typing lines and render the
@@ -333,6 +626,12 @@ async fn app_loop(
         tokio::select! {
             _ = tick.tick() => {
                 m.ticks = m.ticks.wrapping_add(1);
+                // #9 (fix 2): the tick only animates the busy spinner — an
+                // idle tick draws nothing.
+                let busy = m.turn_active || m.streaming || m.pending_approval.is_some();
+                if busy {
+                    m.dirty = true;
+                }
             }
             key = key_rx.recv() => {
                 match key {
@@ -342,6 +641,9 @@ async fn app_loop(
                         if quit {
                             return Ok(());
                         }
+                        // Any key that reached here may have changed the
+                        // input line, scroll, or palette — redraw.
+                        m.dirty = true;
                     }
                 }
             }
@@ -349,19 +651,25 @@ async fn app_loop(
                 match ev {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         m.info(format!("[transcript dropped {n} events — see events.jsonl]"));
+                        m.dirty = true;
                     }
                     Err(_) => return Ok(()), // session gone
                     Ok(event) => {
                         if apply_event(&mut m, event) {
                             return Ok(());
                         }
+                        m.dirty = true;
                     }
                 }
             }
         }
-        terminal
-            .draw(|f| ui(f, &mut m))
-            .map_err(|e| astrid_core::Error::Io(std::io::Error::other(e)))?;
+        // #9 (fix 2): draw only when something actually changed.
+        if m.dirty {
+            terminal
+                .draw(|f| ui(f, &mut m))
+                .map_err(|e| astrid_core::Error::Io(std::io::Error::other(e)))?;
+            m.dirty = false;
+        }
     }
 }
 
@@ -787,27 +1095,32 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
     // Before the first turn: the welcome pane — an agent reporting for
     // duty with its own live facts (never marketing copy), themed, and
     // replaced by the transcript as soon as work starts.
-    let content = if m.turns_seen {
-        display_lines(m)
-    } else {
-        let mut hero = hero_lines(m);
-        hero.extend(display_lines(m));
-        hero
-    };
     let pane_w = cols[0].width.saturating_sub(2);
     let pane_h = cols[0].height.saturating_sub(2) as usize;
-    let total_h = wrapped_height(&content, pane_w);
-    let max_scroll = total_h.saturating_sub(pane_h);
-    if m.follow_tail || m.scroll >= max_scroll {
-        m.follow_tail = true;
-        m.scroll = max_scroll;
-    }
+    // #9 (fixes 1+3): viewport-slice rendering. Before the first turn the
+    // pane is a handful of hero lines — the small path is fine there.
+    let (window, skip_inside) = if m.turns_seen {
+        let (w, skip, _total) = m.transcript_window(pane_w, pane_h);
+        (w, skip)
+    } else {
+        // The welcome pane is a handful of lines; keep the original
+        // full-content scroll math there (identical visual behavior).
+        let mut hero = hero_lines(m);
+        hero.extend(display_lines(m));
+        let total_h = wrapped_height(&hero, pane_w);
+        let max_scroll = total_h.saturating_sub(pane_h);
+        if m.follow_tail || m.scroll >= max_scroll {
+            m.follow_tail = true;
+            m.scroll = max_scroll;
+        }
+        (hero, m.scroll)
+    };
     let title = if m.follow_tail {
         " transcript — live (pgup to scroll) "
     } else {
         " transcript — scrolled (pgdn/end to follow) "
     };
-    let transcript = Paragraph::new(Text::from(content))
+    let transcript = Paragraph::new(Text::from(window))
         .block(
             Block::new()
                 .borders(Borders::ALL)
@@ -815,139 +1128,11 @@ fn ui(f: &mut ratatui::Frame, m: &mut Model) {
                 .title(Span::styled(title, Style::default().fg(m.pal.border_focus))),
         )
         .wrap(ratatui::widgets::Wrap { trim: false })
-        .scroll((m.scroll as u16, 0));
+        .scroll((skip_inside as u16, 0));
     f.render_widget(transcript, cols[0]);
 
     // ---- right rail ----
-    let mut rail: Vec<Line> = Vec::new();
-    let section = |text: &str, m: &Model| {
-        Line::from(Span::styled(
-            format!("── {text} ──"),
-            Style::default().fg(m.pal.accent).add_modifier(Modifier::BOLD),
-        ))
-    };
-    rail.push(section("session", m));
-    rail.push(Line::styled(
-        format!("id      {}", truncate(&m.status.session_id, 26)),
-        m.pal.fg(m.pal.info),
-    ));
-    rail.push(Line::styled(
-        format!("data    {}", m.status.data_dir),
-        m.pal.fg(m.pal.info),
-    ));
-    rail.push(Line::styled(
-        format!("profile {}", m.status.profile),
-        m.pal.fg(m.pal.info),
-    ));
-    rail.push(Line::styled(
-        format!(
-            "backend {}",
-            m.status.managed_by.as_deref().unwrap_or("native")
-        ),
-        m.pal.fg(m.pal.info),
-    ));
-
-    rail.push(section("providers", m));
-    for rung in &m.status.ladder_summary {
-        let (name, state) = rung.split_once(": ").unwrap_or((rung.as_str(), "?"));
-        let state_color = match state {
-            "configured" => m.pal.ok,
-            "unconfigured" => m.pal.dim,
-            _ => m.pal.refused,
-        };
-        rail.push(Line::from(vec![
-            Span::styled("  ● ", Style::default().fg(state_color)),
-            Span::styled(
-                truncate(name.split(" @ ").next().unwrap_or(name), 24),
-                m.pal.fg(m.pal.assistant),
-            ),
-            Span::styled(format!(" {state}"), m.pal.fg(state_color)),
-        ]));
-    }
-
-    rail.push(section("capabilities", m));
-    if let Some(owner) = &m.status.managed_by {
-        rail.push(Line::styled(
-            "agents · skills · plugins",
-            m.pal.fg(m.pal.info),
-        ));
-        rail.push(Line::styled(
-            format!("managed by {owner}"),
-            m.pal.fg(m.pal.accent),
-        ));
-    } else {
-        rail.push(Line::styled(
-            format!(
-                "agents {} · skills {} · hooks {}",
-                m.status.agent_count, m.status.skill_count, m.status.hook_count
-            ),
-            m.pal.fg(m.pal.info),
-        ));
-    }
-    rail.push(Line::styled(
-        format!(
-            "memory {} pages · turns {}",
-            m.status.memory_pages,
-            m.last_outcome.as_deref().unwrap_or("—")
-        ),
-        m.pal.fg(m.pal.info),
-    ));
-
-    rail.push(section("tools by family", m));
-    if m.status.tool_names.is_empty() {
-        rail.push(Line::styled("  none configured", m.pal.dim()));
-    }
-    for (family, tools) in grouped_tools(&m.status.tool_names) {
-        let color = m.pal.tool_color(&tools[0]);
-        rail.push(Line::from(vec![
-            Span::styled("  ● ".to_string(), Style::default().fg(color)),
-            Span::styled(
-                format!("{family} ({})", tools.len()),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" {}", truncate(&tools.join(", "), 120)),
-                m.pal.dim(),
-            ),
-        ]));
-    }
-
-    if !m.status.mcp_lines.is_empty() {
-        rail.push(section("mcp servers", m));
-        for l in &m.status.mcp_lines {
-            let color = if l.contains("managed by") || l.contains("OpenHands") {
-                m.pal.info
-            } else if l.contains("✓") {
-                m.pal.tool_mcp
-            } else {
-                m.pal.refused
-            };
-            rail.push(Line::from(vec![
-                Span::styled("  ● ", Style::default().fg(color)),
-                Span::styled(truncate(l, 34), m.pal.fg(m.pal.info)),
-            ]));
-        }
-    }
-    if m.status.plugin_count > 0 {
-        rail.push(section("plugins", m));
-        rail.push(Line::styled(
-            format!("  {} loaded from plugins/", m.status.plugin_count),
-            m.pal.fg(m.pal.tool_plugin),
-        ));
-    }
-
-    if let Some((tool, details)) = &m.pending_approval {
-        rail.push(Line::from(""));
-        rail.push(Line::styled(
-            format!("? APPROVAL: {tool}"),
-            Style::default()
-                .fg(m.pal.approval)
-                .add_modifier(Modifier::BOLD),
-        ));
-        rail.push(Line::styled(details.clone(), m.pal.fg(m.pal.approval)));
-        rail.push(Line::styled("  y approve · n/esc deny", m.pal.dim()));
-    }
-
+    let rail = m.rail_lines();
     let rail_view = Paragraph::new(Text::from(rail))
         .block(
             Block::new()
@@ -1268,5 +1453,311 @@ mod tests {
         assert!(text.contains("backend OpenHands"), "{text}");
         assert!(text.contains("OPENHANDS"), "{text}");
         assert!(text.contains("OpenHands (agent.mcp_config)"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod bench_ui {
+    use super::*;
+
+    /// A model carrying a realistic long transcript: N transcript lines of
+    /// mixed content (plain, styled markdown-ish, tool receipts).
+    fn big_model(n: usize) -> Model {
+        let status = TuiStatus {
+            agent_name: "Astrid".into(),
+            session_id: "sess_bench".into(),
+            provider_desc: "offline".into(),
+            profile: "auto".into(),
+            tool_names: vec!["fs_read".into(), "shell_run".into(), "mem_remember".into()],
+            skill_count: 8,
+            agent_count: 12,
+            memory_pages: 40,
+            data_dir: ".".into(),
+            hook_count: 0,
+            theme: "midnight".into(),
+            ladder_summary: vec!["kilo-auto/free @ x: configured".into()],
+            mcp_lines: vec![],
+            plugin_count: 0,
+            managed_by: None,
+        };
+        let mut m = Model::new(status);
+        m.turns_seen = true;
+        for i in 0..n {
+            match i % 3 {
+                0 => m.push(ratatui::text::Line::styled(
+                    format!("line {i} — plain text of a transcript answer"),
+                    m.pal.fg(m.pal.assistant),
+                )),
+                1 => m.push(ratatui::text::Line::styled(
+                    format!("line {i} — **styled** with `spans` and formatting"),
+                    m.pal.italic(m.pal.info),
+                )),
+                _ => m.push(ratatui::text::Line::styled(
+                    format!("▸ shell_run ·high· {{\"command\": \"echo {i}\"}}"),
+                    m.pal.bold(m.pal.accent),
+                )),
+            }
+        }
+        m
+    }
+
+    /// #9 baseline: the per-frame content build (display_lines + wrapped
+    /// height) at the tick rate, idle vs streaming, across transcript sizes.
+    #[test]
+    fn bench_frame_content_build() {
+        let pane_w = 78u16; // 68% of a 120-col terminal minus borders
+        for (n, label) in [(500, "500"), (5_000, "5k")] {
+            let m = big_model(n);
+            // warm caches (regex OnceLock etc.)
+            let _ = display_lines(&m);
+            let t0 = std::time::Instant::now();
+            let iters = 200;
+            let mut total_h = 0usize;
+            for _ in 0..iters {
+                let content = display_lines(&m);
+                total_h = total_h.wrapping_add(wrapped_height(&content, pane_w));
+            }
+            let per_frame = t0.elapsed().as_micros() as f64 / iters as f64;
+            // idle tick budget at 120 ms = 8.3 frames/s: a frame's content
+            // build alone must not eat a visible chunk of it.
+            println!(
+                "PERF {label:>4} lines: content build {per_frame:8.1} µs/frame ({total_h} wrapped)",
+            );
+        }
+    }
+
+    /// #9 baseline: a full ui() draw with the TestBackend at 5k lines —
+    /// includes layout + both panes + rail.
+    #[test]
+    fn bench_full_ui_draw() {
+        use ratatui::backend::TestBackend;
+        let mut m = big_model(5_000);
+        let mut term = ratatui::Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| ui(f, &mut m)).unwrap(); // warm
+        let t0 = std::time::Instant::now();
+        let iters = 100;
+        for _ in 0..iters {
+            term.draw(|f| ui(f, &mut m)).unwrap();
+        }
+        let per_frame = t0.elapsed().as_micros() as f64 / iters as f64;
+        println!("PERF full ui() draw (5k lines): {per_frame:8.1} µs/frame");
+    }
+
+    /// #9 baseline: how much of that frame is the deep clone of the whole
+    /// transcript (display_lines starts with m.lines.clone()).
+    #[test]
+    fn bench_lines_clone_share() {
+        let m = big_model(5_000);
+        let t0 = std::time::Instant::now();
+        let iters = 200;
+        for _ in 0..iters {
+            let _ = m.lines.clone();
+        }
+        let per = t0.elapsed().as_micros() as f64 / iters as f64;
+        println!("PERF 5k lines: bare Vec<Line> deep clone {per:8.1} µs");
+    }
+
+    /// #9 after: the viewport-window build (transcript_window) at 5k lines
+    /// — the path that replaced the whole-transcript content build.
+    #[test]
+    fn bench_transcript_window() {
+        let mut m = big_model(5_000);
+        let _ = m.transcript_window(78, 38); // warm the prefix cache
+        let t0 = std::time::Instant::now();
+        let iters = 1_000;
+        for _ in 0..iters {
+            let _ = m.transcript_window(78, 38);
+        }
+        let per = t0.elapsed().as_micros() as f64 / iters as f64;
+        println!("PERF 5k lines: transcript_window (viewport build) {per:8.1} µs/frame");
+    }
+
+    /// #9 after: streaming-frame cost — the window rebuilds every delta
+    /// (stream_buf changes each frame), so measure with a mutating tail.
+    #[test]
+    fn bench_streaming_frame_window() {
+        let mut m = big_model(5_000);
+        m.streaming = true;
+        let _ = m.transcript_window(78, 38);
+        let t0 = std::time::Instant::now();
+        let iters = 1_000;
+        for i in 0..iters {
+            m.stream_buf = format!("token {i} of a streaming answer that grows");
+            let _ = m.transcript_window(78, 38);
+        }
+        let per = t0.elapsed().as_micros() as f64 / iters as f64;
+        println!("PERF 5k lines: streaming-frame window build {per:8.1} µs/frame");
+    }
+}
+
+#[cfg(test)]
+mod visual_regression {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::widgets::{Block, Borders, Paragraph};
+
+    /// A model with distinguishable lines: L0..L4999 plus live buffers.
+    fn model_n(n: usize, streaming: bool, thinking: bool) -> Model {
+        let status = TuiStatus {
+            agent_name: "Astrid".into(),
+            session_id: "sess_vr".into(),
+            provider_desc: "offline".into(),
+            profile: "auto".into(),
+            tool_names: vec!["fs_read".into()],
+            skill_count: 1,
+            agent_count: 1,
+            memory_pages: 2,
+            data_dir: ".".into(),
+            hook_count: 0,
+            theme: "midnight".into(),
+            ladder_summary: vec![],
+            mcp_lines: vec![],
+            plugin_count: 0,
+            managed_by: None,
+        };
+        let mut m = Model::new(status);
+        m.turns_seen = true;
+        for i in 0..n {
+            m.push(ratatui::text::Line::styled(
+                format!("L{i} the {i}th transcript line with text"),
+                m.pal.fg(m.pal.assistant),
+            ));
+        }
+        if streaming {
+            m.streaming = true;
+            m.stream_buf = "▍streaming tail text".into();
+        }
+        if thinking {
+            m.thinking_buf = "considering the answer carefully".into();
+        }
+        m
+    }
+
+    /// The LEGACY transcript render (pre-#9): full content clone, full
+    /// wrap accounting, Paragraph scrolled from the top. Kept verbatim
+    /// from the old ui() so the visual regression is exact.
+    fn legacy_draw(
+        m: &mut Model,
+        w: u16,
+        h: u16,
+    ) -> ratatui::buffer::Buffer {
+        let mut term = ratatui::Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let rows = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Length(1),
+                ratatui::layout::Constraint::Min(1),
+                ratatui::layout::Constraint::Length(3),
+                ratatui::layout::Constraint::Length(1),
+            ])
+            .split(f.area());
+            let cols = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(68),
+                ratatui::layout::Constraint::Percentage(32),
+            ])
+            .split(rows[1]);
+            let content = display_lines(m);
+            let pane_w = cols[0].width.saturating_sub(2);
+            let pane_h = cols[0].height.saturating_sub(2) as usize;
+            let total_h = wrapped_height(&content, pane_w);
+            let max_scroll = total_h.saturating_sub(pane_h);
+            if m.follow_tail || m.scroll >= max_scroll {
+                m.follow_tail = true;
+                m.scroll = max_scroll;
+            }
+            let transcript = Paragraph::new(ratatui::text::Text::from(content))
+                .block(Block::new().borders(Borders::ALL))
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .scroll((m.scroll as u16, 0));
+            f.render_widget(transcript, cols[0]);
+        })
+        .unwrap();
+        let b = term.backend().buffer().clone();
+        b
+    }
+
+    /// The NEW transcript render (viewport window), same area.
+    fn new_draw(m: &mut Model, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut term = ratatui::Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let rows = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Length(1),
+                ratatui::layout::Constraint::Min(1),
+                ratatui::layout::Constraint::Length(3),
+                ratatui::layout::Constraint::Length(1),
+            ])
+            .split(f.area());
+            let cols = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(68),
+                ratatui::layout::Constraint::Percentage(32),
+            ])
+            .split(rows[1]);
+            let pane_w = cols[0].width.saturating_sub(2);
+            let pane_h = cols[0].height.saturating_sub(2) as usize;
+            let (window, skip_inside, _t) = m.transcript_window(pane_w, pane_h);
+            let transcript = Paragraph::new(ratatui::text::Text::from(window))
+                .block(Block::new().borders(Borders::ALL))
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .scroll((skip_inside as u16, 0));
+            f.render_widget(transcript, cols[0]);
+        })
+        .unwrap();
+        term.backend().buffer().clone()
+    }
+
+    fn assert_same(label: &str, m: &mut Model, w: u16, h: u16) {
+        let mut a = m.clone();
+        let legacy = legacy_draw(&mut a, w, h);
+        m.scroll = a.scroll;
+        m.follow_tail = a.follow_tail;
+        let new = new_draw(m, w, h);
+        assert_eq!(
+            legacy.area(),
+            new.area(),
+            "{label}: buffer sizes differ"
+        );
+        for i in 0..legacy.content().len() {
+            let l = &legacy.content()[i];
+            let n = &new.content()[i];
+            assert_eq!(
+                l.symbol(),
+                n.symbol(),
+                "{label}: cell {i} differs (x={}, y={}): {:?} vs {:?}",
+                i % new.area().width as usize,
+                i / new.area().width as usize,
+                l.symbol(),
+                n.symbol(),
+            );
+            assert_eq!(
+                (l.fg, l.bg, l.modifier),
+                (n.fg, n.bg, n.modifier),
+                "{label}: style differs at cell {i}"
+            );
+        }
+    }
+
+    /// #9 visual regression: the viewport-window render is byte-identical
+    /// to the legacy full-content render, across scroll states and sizes.
+    #[test]
+    fn viewport_render_matches_legacy_exactly() {
+        assert_same("tail-follow 500", &mut model_n(500, false, false), 120, 40);
+        assert_same("tail-follow 5k", &mut model_n(5_000, false, false), 120, 40);
+        let mut m = model_n(5_000, false, false);
+        m.follow_tail = false;
+        m.scroll = 2_300;
+        assert_same("scrolled mid-transcript 5k", &mut m, 120, 40);
+        let mut m = model_n(5_000, false, false);
+        m.follow_tail = false;
+        m.scroll = 7;
+        assert_same("scrolled near top 5k", &mut m, 120, 40);
+        assert_same("streaming tail 5k", &mut model_n(5_000, true, false), 120, 40);
+        assert_same("thinking tail 5k", &mut model_n(5_000, false, true), 120, 40);
+        assert_same(
+            "streaming+thinking 5k",
+            &mut model_n(5_000, true, true),
+            120,
+            40,
+        );
+        assert_same("narrow terminal 5k", &mut model_n(5_000, true, false), 80, 24);
+        assert_same("tiny terminal 5k", &mut model_n(5_000, true, false), 40, 10);
     }
 }
