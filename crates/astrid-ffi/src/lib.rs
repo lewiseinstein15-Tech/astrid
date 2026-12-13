@@ -3532,13 +3532,29 @@ mod tests {
     fn send_message_runs_the_real_turn_pipeline() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // #5 made small talk answer through a real rung when one can serve,
+        // which would make this unit test hit the network (kilo-auto) and
+        // flap on provider latency. Pin the core to offline-only: the kernel
+        // gate answers from the deterministic pool, no network involved.
+        std::fs::write(
+            data_dir.join("config.toml"),
+            "[providers]\nlocal_only = true\nladder = []\n",
+        )
+        .unwrap();
+        let data = data_dir.to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         let reply = b.send_message("hi".into()).expect("turn");
         assert!(
-            reply.reply.contains("Astrid"),
+            !reply.reply.trim().is_empty(),
             "small talk must be answered by the kernel gate, got: {}",
+            reply.reply
+        );
+        assert!(
+            !reply.reply.contains("{name}") && !reply.reply.contains("{provider}"),
+            "pool placeholders must be filled with live facts: {}",
             reply.reply
         );
         assert_eq!(

@@ -3,7 +3,8 @@
 
 use crate::eventlog::EventPump;
 use astrid_core::{
-    capability_reply, classify, identity_reply, new_id, now_iso, run_hook, small_talk_reply,
+    capability_reply, classify, identity_reply, new_id, now_iso, run_hook, SmallTalkFacts,
+    SmallTalkPicker,
     AgentBackend, Event, HookDecision, HookEvent, HookRegistry, Intent, NarrationKind, Profile,
     TurnOutcome,
 };
@@ -80,6 +81,9 @@ pub struct Session {
     pub plugin_problems: Vec<String>,
     /// Live approval bridge (TUI mode answers y/n; headless modes ignore it).
     pub approval_bridge: Arc<ApprovalBridge>,
+    /// #5: the deterministic small-talk pool, rotating so consecutive
+    /// greetings never repeat.
+    small_talk: SmallTalkPicker,
     events: mpsc::Sender<Event>,
     /// 0.1.6.2: the pump's broadcast sender — surfaces subscribe for their
     /// own live cursor (tokio 1.54 Receivers are not Clone; subscribe() is
@@ -249,6 +253,7 @@ impl Session {
             plugin_names,
             plugin_problems,
             approval_bridge: bridge.clone(),
+            small_talk: SmallTalkPicker::new(),
             events: pump.tx.clone(),
             stream_btx: pump.btx.clone(),
             approval_flow: match headless {
@@ -357,10 +362,21 @@ impl Session {
         } else {
             match classify(input) {
                 Intent::SmallTalk => {
-                    let reply = small_talk_reply(input);
+                    // #5: greetings vary. When a real rung can serve, one
+                    // budgeted model call answers with the model's own
+                    // voice; offline (or a slow/failed call) falls back to the
+                    // deterministic pool. Both paths report honestly.
+                    let (reply, model_calls, provider, slid) = self.small_talk_turn(input).await;
                     self.stream_paced(&turn_id, &reply).await;
-                    self.close_turn(&turn_id, TurnOutcome::CompletedFastPath, Some(reply), 0)
-                        .await
+                    self.close_turn_with_provider(
+                        &turn_id,
+                        TurnOutcome::CompletedFastPath,
+                        Some(reply),
+                        model_calls,
+                        provider,
+                        slid,
+                    )
+                    .await
                 }
                 Intent::CapabilityQuestion => {
                     let reply = self.capability_answer();
@@ -371,7 +387,7 @@ impl Session {
                 Intent::Identity => {
                     // Identity costs zero model calls: the agent says who it is
                     // from live state, never by "thinking".
-                    let reply = identity_reply("Astrid", &self.provider_desc);
+                    let reply = identity_reply(&self.cfg.agent_name, &self.provider_desc);
                     self.narrate(&turn_id, NarrationKind::Ack, "identity question — answering from live state")
                         .await;
                     self.stream_paced(&turn_id, &reply).await;
@@ -536,6 +552,98 @@ impl Session {
             usage: None,
             ttft_ms: None,
         })
+    }
+
+    /// The small-talk lane. Returns `(reply, model_calls, provider, slid)` —
+    /// the facts make the deterministic pool feel alive, and the model call
+    /// (when a real rung serves) is budget-capped so a cold provider can
+    /// never make "hi" take seconds: the pool answers instead.
+    async fn small_talk_turn(&self, input: &str) -> (String, usize, String, usize) {
+        if self.ladder.has_serving_rung() {
+            const SMALL_TALK_BUDGET_MS: u64 = 2_500;
+            // 192 tokens: reasoning-style models spend part of the budget
+            // thinking before the one-sentence answer (64 proved too tight
+            // for kilo-auto, which returned finish_reason=length with no
+            // content — the pool then answered, correctly).
+            let req = ChatRequest {
+                system: format!(
+                    "You are {}, a local Rust agent OS. Reply to small talk in ONE short \
+                     sentence (under 25 words) — warm, varied, plain text, no questions back \
+                     unless natural, no JSON, no tool calls.",
+                    self.cfg.agent_name
+                ),
+                messages: vec![ChatMessage::user(input.to_string())],
+                tools: Vec::new(),
+                temperature: 0.9,
+                max_tokens: Some(192),
+            };
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(SMALL_TALK_BUDGET_MS),
+                self.ladder.chat(&req),
+            )
+            .await
+            {
+                Ok(Ok(out)) if out.provider_id != "offline" => {
+                    if let Some(content) = out
+                        .response
+                        .content
+                        .as_ref()
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty())
+                    {
+                        return (content, out.model_calls, out.provider_id, out.ladder_slid);
+                    }
+                }
+                _ => {
+                    // Budget blown or every rung failed: the pool answers.
+                }
+            }
+        }
+        let facts = SmallTalkFacts {
+            agent_name: &self.cfg.agent_name,
+            provider_desc: &self.provider_desc,
+            memory_pages: self.memory.page_count(),
+            hour: Some(chrono::Local::now().format("%H").to_string().parse().unwrap_or(12)),
+        };
+        (
+            self.small_talk.reply(input, &facts),
+            0,
+            "local (no model)".to_string(),
+            0,
+        )
+    }
+
+    /// [`close_turn`] with an honest provider identity — used by the
+    /// small-talk lane when a real rung served the reply: the receipt must
+    /// name the rung that answered and count the model call.
+    async fn close_turn_with_provider(
+        &self,
+        turn_id: &str,
+        outcome: TurnOutcome,
+        answer: Option<String>,
+        model_calls: usize,
+        provider: String,
+        ladder_slid: usize,
+    ) -> TurnReport {
+        self.emit(Event::TurnCompleted {
+            turn_id: turn_id.to_string(),
+            outcome: outcome.clone(),
+            provider: provider.clone(),
+            ladder_slid,
+            model_calls,
+        })
+        .await;
+        TurnReport {
+            turn_id: turn_id.to_string(),
+            outcome,
+            answer,
+            provider,
+            ladder_slid,
+            model_calls,
+            fallback_reason: None,
+            usage: None,
+            ttft_ms: None,
+        }
     }
 
     async fn close_turn(
@@ -1512,6 +1620,126 @@ mod tests {
     fn sse_usage() -> String {
         "{\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}"
             .to_string()
+    }
+
+    /// A non-streaming JSON chat stub: answers every request with the same
+    /// completion `content`. Returns the base_url.
+    async fn spawn_json_chat(content: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body = serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 9, "total_tokens": 14}
+        })
+        .to_string();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    // Drain the request (headers + body) before answering.
+                    let _ = stream.read(&mut buf).await;
+                    let out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(out.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// An offline-only session: no rungs configured, the offline floor serves.
+    async fn session_offline() -> (Arc<Session>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().join("astrid-home");
+        // The default config carries built-in free rungs; strip them so ONLY
+        // the offline floor remains — no network from a unit test.
+        cfg.providers.ladder = Vec::new();
+        cfg.providers.providers.clear();
+        let (session, _rx) =
+            Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session");
+        (session, dir)
+    }
+
+    #[tokio::test]
+    async fn small_talk_uses_the_model_when_a_real_rung_serves() {
+        // #5 work item 2: a configured provider answers small talk with its
+        // own short reply, and the receipt says so honestly (1 model call,
+        // provider = the rung, still CompletedFastPath).
+        let base = spawn_json_chat("Hey there — ready when you are. What's the task?").await;
+        let (session, mut rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let report = session.turn("hello").await.expect("turn");
+        assert_eq!(report.outcome, TurnOutcome::CompletedFastPath);
+        assert_eq!(report.provider, "fake", "provider must be named: {}", report.provider);
+        assert_eq!(report.model_calls, 1, "one budgeted model call: {} calls", report.model_calls);
+        assert!(
+            report.answer.unwrap_or_default().contains("Hey there"),
+            "the model's own reply must surface"
+        );
+        // The reply streamed to the UI like any other answer.
+        drop(rx);
+    }
+
+    #[tokio::test]
+    async fn small_talk_offline_pool_varies_with_zero_model_calls() {
+        // #5 acceptance: offline fallback still varies, no provider needed.
+        let (session, _dir) = session_offline().await;
+        let mut answers = Vec::new();
+        for _ in 0..6 {
+            let report = session.turn("hello").await.expect("turn");
+            assert_eq!(report.model_calls, 0);
+            assert_eq!(report.provider, "local (no model)");
+            answers.push(report.answer.expect("answer"));
+        }
+        let distinct: std::collections::HashSet<&String> = answers.iter().collect();
+        assert!(distinct.len() >= 3, "got {distinct:?}");
+        // Thanks vary too, and stay honest.
+        let mut thanks = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let r = session.turn("thanks").await.expect("turn");
+            thanks.insert(r.answer.expect("answer"));
+        }
+        assert!(thanks.len() >= 3, "thanks pool: {thanks:?}");
+    }
+
+    #[tokio::test]
+    async fn small_talk_falls_back_to_the_pool_when_the_provider_is_slow() {
+        // #5 guard rail: "hi" must never take seconds waiting on a cold
+        // provider — the budget expires and the deterministic pool answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            // Accept and never answer: a hung provider.
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let base = format!("http://{addr}/v1");
+        let (session, _rx, _dir) = session_with_rung(base, None, Profile::Auto).await;
+        let started = std::time::Instant::now();
+        let report = session.turn("hello").await.expect("turn");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "the budget must expire long before the hung provider"
+        );
+        assert_eq!(report.model_calls, 0, "no model call landed: {} calls", report.model_calls);
+        assert_eq!(report.provider, "local (no model)");
+        assert!(!report.answer.unwrap_or_default().is_empty());
     }
 
     #[tokio::test]

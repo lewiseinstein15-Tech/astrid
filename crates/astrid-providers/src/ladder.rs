@@ -441,6 +441,16 @@ impl ProviderLadder {
             .collect()
     }
 
+    /// True when any rung besides the offline floor is configured and able to
+    /// serve. The small-talk lane uses this to decide between a budgeted
+    /// model reply and the deterministic pool: when only offline can serve,
+    /// "hi" must never cost a model call.
+    pub fn has_serving_rung(&self) -> bool {
+        self.rungs
+            .iter()
+            .any(|r| r.provider.is_some() && r.skip_reason.is_none() && r.id != "offline")
+    }
+
     /// Streaming walk: same rung order, skips and cooldowns as [`Self::chat`],
     /// but the winning rung is decided by its stream's first item. A rung
     /// whose stream fails before proving itself slides to the next rung.

@@ -28,7 +28,10 @@ pub use events::{
 };
 pub use hooks::{run_hook, HookDecision, HookEvent, HookRegistry, HookSpec, HOOK_EVENT_COUNT};
 pub use ids::{new_id, now_iso};
-pub use kernel::{capability_reply, classify, identity_reply, small_talk_reply, Intent};
+pub use kernel::{
+    capability_reply, classify, identity_reply, small_talk_reply, Intent, SmallTalkFacts,
+    SmallTalkPicker,
+};
 pub use registry::{build_registry, CapabilityEntry};
 
 /// Protocol version of the receipt/event taxonomy (see docs/PROTOCOLS.md).

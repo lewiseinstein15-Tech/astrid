@@ -67,6 +67,11 @@ sha2 = "0.10"
 regex = "1"
 dirs = "5"
 
+[profile.dev]
+# Line tables only: full DWARF made the dev binaries 300MB+ each and filled
+# the disk (bus-error links). Line tables keep backtraces usable.
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
