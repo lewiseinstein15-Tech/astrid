@@ -1347,6 +1347,10 @@ impl Session {
         for d in self.registry.definitions() {
             p.push_str(&format!("- {} — {}\n", d.name, d.description));
         }
+        // #10: the environment capability card — the model sees exactly
+        // which toolchains exist on THIS device (and which common ones do
+        // not), so it stops assuming availability or claiming absence.
+        p.push_str(&format!("\n{}\n", astrid_tools::env::capability_card()));
         if !memory_hits.is_empty() {
             p.push_str("\nRelevant memory (five-verb protocol):\n");
             for h in memory_hits {
@@ -1879,6 +1883,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(saw_failed_receipt, "the failure must be receipted");
+    }
+
+    #[tokio::test]
+    async fn system_prompt_carries_the_environment_capability_card() {
+        // #10: the model sees exactly what exists on this device — the card
+        // is probed live, never assumed.
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().join("home");
+        cfg.providers.ladder = Vec::new();
+        cfg.providers.providers.clear();
+        let (session, _rx) =
+            Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session");
+        let prompt = session.system_prompt(&[]);
+        assert!(
+            prompt.contains("Environment on this device"),
+            "the card must be injected: {}",
+            &prompt[prompt.len().saturating_sub(300)..]
+        );
+        assert!(prompt.contains("probed, not assumed"));
     }
 
     #[tokio::test]

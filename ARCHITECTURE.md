@@ -60,8 +60,13 @@ Rules that keep this graph honest:
      tool registry and provider state, zero model calls.
    - `Task` → the agent turn loop.
 3. The **turn loop** (bin crate, bounded at `max_steps = 8`):
-   - builds the system prompt (constitution + tool menu + memory recall excerpt
-     + instincts), respecting the prompt budget;
+   - builds the system prompt (constitution + tool menu + memory recall
+     excerpt + the live environment capability card — which toolchains exist
+     on this device and which common ones do not (#10), so the model never
+     assumes availability or absence; shell children run under the
+     effective PATH: inherited + existing toolchain dirs like
+     `~/.cargo/bin`, which launchers routinely forget) + instincts),
+     respecting the prompt budget;
    - calls the **provider ladder** (`astrid-providers`): first configured
      provider that is past cooldown wins; a rung counts as a model call only if
      that provider is actually configured — a slid ladder is reported;

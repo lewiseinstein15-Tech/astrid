@@ -61,8 +61,14 @@ impl Tool for ShellRun {
         // exit 127 and an empty stdout, which reads as "the tool is broken".
         // Name the missing program before spawning anything.
         if let Some(program) = missing_program(&command) {
+            // #10: the error is honest AND actionable — which binary, which
+            // PATH was searched (effective, truncated), and the concrete
+            // install command, including the Android reality.
+            let path_searched = crate::env::effective_path();
+            let short_path: String = path_searched.chars().take(160).collect();
             return Err(Error::Other(format!(
-                "`{program}` is not installed on this device, so nothing ran. {}",
+                "`{program}` is not installed on this device, so nothing ran. \
+                 PATH searched: {short_path}… Install: {}",
                 missing_hint(&program)
             )));
         }
@@ -71,6 +77,12 @@ impl Tool for ShellRun {
             .arg("-c")
             .arg(&command)
             .current_dir(&sandbox)
+            // #10: run under the EFFECTIVE PATH (inherited + existing
+            // toolchain dirs like ~/.cargo/bin) — the launched process's
+            // own PATH often forgets rustup/npm installs, and the agent then
+            // honestly reported "cargo is not there" on machines that had
+            // it. Writes stay confined to the sandbox folder either way.
+            .env("PATH", crate::env::effective_path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -146,28 +158,10 @@ fn first_program(command: &str) -> Option<&str> {
 }
 
 fn program_exists(program: &str) -> bool {
-    if program.contains('/') {
-        return std::path::Path::new(program).is_file();
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        // No PATH to search: claiming the program is missing would be a guess.
-        return true;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(program);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            match std::fs::metadata(&candidate) {
-                Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
-                Err(_) => false,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            candidate.is_file()
-        }
-    })
+    // #10: resolve against the EFFECTIVE PATH so a toolchain that exists
+    // (e.g. rustup's ~/.cargo/bin) is never reported missing just because
+    // the launcher's PATH forgot it.
+    crate::env::find_on_effective_path(program).is_some()
 }
 
 fn missing_program(command: &str) -> Option<String> {
@@ -187,16 +181,7 @@ fn missing_program(command: &str) -> Option<String> {
 }
 
 fn missing_hint(program: &str) -> &'static str {
-    match program {
-        "python" | "python3" | "pip" | "pip3" => {
-            "Python is not part of Android. Use the fs_* tools to read and write files, \
-             or a command that exists here."
-        }
-        "node" | "npm" | "npx" => {
-            "Node is not part of Android. Use the fs_* tools, or check `command -v` first."
-        }
-        _ => "Check `command -v` first; the shell here has only the device's own utilities.",
-    }
+    crate::env::install_hint(program)
 }
 
 #[cfg(test)]
@@ -214,6 +199,10 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("astrid-no-such-program-xyz"), "got: {text}");
         assert!(text.contains("nothing ran"), "got: {text}");
+        // #10: the error names the PATH that was searched and points at
+        // `astrid env` — actionable, not a dead end.
+        assert!(text.contains("PATH searched"), "got: {text}");
+        assert!(text.contains("astrid env"), "got: {text}");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -273,6 +262,110 @@ mod tests {
         );
         assert!(err.to_string().contains("/etc/passwd"), "got: {err}");
         std::fs::remove_dir_all(_root).ok();
+    }
+
+    #[tokio::test]
+    async fn clone_a_repo_and_run_its_tests_end_to_end() {
+        // #10 acceptance: "clone a repo and run its tests" completes
+        // end-to-end through the REAL pipeline — hermetic: the "remote" is
+        // a git repo created inside the sandbox folder, so no network and
+        // no path outside the sandbox is touched. Skipped (with a note)
+        // only on machines without git, which the probe reports.
+        if crate::env::find_on_effective_path("git").is_none() {
+            eprintln!("skipping: git is not on this machine's PATH");
+            return;
+        }
+        let (ctx, _rx, root) = make_ctx().await;
+        // ---- fixture: a "remote" with a committed test script. Setup runs
+        // directly (test scaffolding), the assertions go through dispatch.
+        let remote = root.join("upstream-src");
+        std::fs::create_dir_all(&remote).unwrap();
+        let run_tests = r#"#!/bin/sh
+echo "TEST-OK $(ls . | wc -l) files"
+"#;
+        std::fs::write(remote.join("run_tests.sh"), run_tests).unwrap();
+        // Git preserves the exec bit on unix: set it BEFORE `git add` so the
+        // clone can run the script without a chmod step.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                remote.join("run_tests.sh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let git = |args: &[&str], cwd: &std::path::Path| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_AUTHOR_NAME", "fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+                .env("GIT_COMMITTER_NAME", "fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+                .output()
+                .expect("git fixture")
+        };
+        git(&["init", "-q"], &remote);
+        git(&["add", "."], &remote);
+        git(&["commit", "-q", "-m", "fixture"], &remote);
+
+        // ---- through the real tool pipeline: clone.
+        let registry = crate::registry::ToolRegistry::with_builtins();
+        let clone = registry
+            .dispatch(
+                &ctx,
+                "shell_run",
+                json!({"command": "git clone upstream-src work"}),
+                &astrid_core::HookRegistry::default(),
+                1_000,
+            )
+            .await
+            .expect("clone");
+        assert!(
+            clone.content.contains("exit 0"),
+            "clone failed: {}",
+            clone.content
+        );
+
+        // ---- and run its tests: `cd work && ./run_tests.sh`.
+        let test_run = registry
+            .dispatch(
+                &ctx,
+                "shell_run",
+                json!({"command": "cd work && ./run_tests.sh"}),
+                &astrid_core::HookRegistry::default(),
+                1_000,
+            )
+            .await
+            .expect("test run");
+        assert!(
+            test_run.content.contains("TEST-OK"),
+            "the tests must run and report: {}",
+            test_run.content
+        );
+        assert!(test_run.content.contains("exit 0"), "got: {}", test_run.content);
+        // The clone really landed in the sandbox folder.
+        assert!(root.join("work").join("run_tests.sh").is_file());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_truly_absent_tool_fails_honestly_with_the_searched_path() {
+        // #10 acceptance (b): when a tool is genuinely absent, the receipt
+        // names it, the PATH that was searched, and the install guidance —
+        // never a bare exit 127 with an empty stdout.
+        let (ctx, _rx, root) = make_ctx().await;
+        let err = ShellRun
+            .execute(&json!({"command": "definitely-not-anywhere-42 build"}), &ctx)
+            .await
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("definitely-not-anywhere-42"), "got: {text}");
+        assert!(text.contains("not installed"), "got: {text}");
+        assert!(text.contains("PATH searched"), "got: {text}");
+        assert!(text.contains("astrid env"), "point at the probe: {text}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]

@@ -39,6 +39,8 @@ enum Command {
     },
     /// Live health report: config, memory, tools, skills, providers, hooks.
     Doctor,
+    /// Deep environment probe: toolchains, versions, PATH, network egress.
+    Env,
 }
 
 fn main() -> Result<()> {
@@ -71,6 +73,10 @@ fn main() -> Result<()> {
                 if !ok {
                     std::process::exit(1);
                 }
+                Ok(())
+            }
+            Some(Command::Env) => {
+                doctor::run_env().await?;
                 Ok(())
             }
         }

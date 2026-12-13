@@ -112,10 +112,13 @@ impl RiskGuard {
 /// predicates `is_readonly_command` / `is_benign_command` are defined after
 /// the segment tables.)
 
-/// Programs whose plain invocation reads and prints, nothing else.
-const READONLY_PROGRAMS: [&str; 16] = [
+/// Programs whose plain invocation reads and prints, nothing else. `cd`
+/// with a relative target is here too (#10): `cd repo && ./test.sh` is the
+/// standard clone-and-test shape; absolute/escape targets are still caught
+/// by the sandbox guard's token check.
+const READONLY_PROGRAMS: [&str; 17] = [
     "ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "du", "df", "stat", "file",
-    "which", "uname", "date", "id",
+    "which", "uname", "date", "id", "cd",
 ];
 
 /// Segment classification shared by `is_readonly_command` and

@@ -46,7 +46,7 @@ mockups:
 |---|---|
 | **TUI** | The default `astrid` binary: a "ready for work" welcome pane with the live runtime facts (provider, backend, memory, tools, skills, profile) and starter prompts (press 1-3 to fill), then the themed transcript, narration, receipt cards, approval rows, `/theme`, `/tools`, `/skills`, `/mcp`. |
 | **Android** | Jetpack Compose over UniFFI: chat, live turn, tool cards, approvals, memory, skills, scheduler, settings, on-device models. |
-| **Headless** | `astrid ask "…"`, `astrid eval --tasks eval/tasks.json`, `astrid doctor` — same runtime, no TTY. |
+| **Headless** | `astrid ask "…"`, `astrid eval --tasks eval/tasks.json`, `astrid doctor`, `astrid env` (the toolchain probe) — same runtime, no TTY. |
 
 ## Crates
 

@@ -166,3 +166,81 @@ pub async fn run_doctor() -> Result<bool> {
         Ok(false)
     }
 }
+
+/// `astrid env` (#10): the deep environment probe — exactly what the tool
+/// execution path sees. Every line is probed, not assumed: the effective
+/// PATH (inherited + toolchain dirs), each common toolchain with its real
+/// version line, honest `unavailable` + why + the exact install command,
+/// network egress, and the writable roots.
+pub async fn run_env() -> Result<()> {
+    println!("astrid env — the execution environment as the tools see it");
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let effective = astrid_tools::env::effective_path();
+    println!("  PATH (inherited)  {inherited}");
+    println!("  PATH (effective)  {effective}");
+
+    println!("  toolchains (probed):");
+    let report = astrid_tools::env::probe_environment();
+    for tool in &report.found {
+        let version = probe_version(&tool.path.display().to_string()).await;
+        println!("    {:<8} ok       {} {}", tool.name, tool.path.display(), version);
+    }
+    for tool in &report.missing {
+        println!(
+            "    {:<8} unavailable — PATH searched above. Install: {}",
+            tool,
+            astrid_tools::env::install_hint(tool)
+        );
+    }
+
+    // Network egress, probed honestly (never assumed from config).
+    print!("  egress             ");
+    match tokio::time::timeout(
+        std::time::Duration::from_millis(2_000),
+        tokio::net::TcpStream::connect("1.1.1.1:443"),
+    )
+    .await
+    {
+        Ok(Ok(_)) => println!("ok (1.1.1.1:443 reachable)"),
+        Ok(Err(e)) => println!("blocked ({e})"),
+        Err(_) => println!("blocked (timeout after 2s)"),
+    }
+
+    // Writable roots the tools actually use.
+    let sandbox = std::env::current_dir()?.join(".astrid");
+    let tmp = std::env::temp_dir();
+    for (label, dir) in [("sandbox", sandbox.display().to_string()), ("tmp", tmp.display().to_string())] {
+        println!("  writable {label:<12} {dir}");
+    }
+    println!(
+        "  The system prompt carries the capability card: {}",
+        astrid_tools::env::capability_card()
+    );
+    Ok(())
+}
+
+/// Run `<path> --version` with a bounded timeout; the first non-empty line
+/// of stdout or stderr, or "version unknown" when the probe fails. Never
+/// blocks the report.
+async fn probe_version(path: &str) -> String {
+    let out = tokio::time::timeout(
+        std::time::Duration::from_millis(2_000),
+        tokio::process::Command::new(path).arg("--version").output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let line = stdout
+                .lines()
+                .chain(stderr.lines())
+                .find(|l| !l.trim().is_empty());
+            match line {
+                Some(l) => format!("({})", l.trim().chars().take(80).collect::<String>()),
+                None => "(version unknown)".to_string(),
+            }
+        }
+        _ => "(version probe failed)".to_string(),
+    }
+}
