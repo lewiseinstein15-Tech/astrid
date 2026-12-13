@@ -30,6 +30,7 @@ astrid-tui = { workspace = true, optional = true }
 astrid-mcp = { workspace = true }
 astrid-openhands = { workspace = true }
 tokio = { workspace = true }
+futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

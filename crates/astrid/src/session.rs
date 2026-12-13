@@ -511,6 +511,21 @@ impl Session {
             .as_ref()
             .expect("openhands_turn called without a backend");
         let mut guard = client.lock().await;
+        // #7: the server's action confirmations surface through Astrid's
+        // approval UI — the same sink the registry uses, so the TUI row and
+        // the Android popup answer OpenHands confirmations too, and the
+        // decision flows back to the server.
+        let sink = self.approval_flow.clone();
+        let approvals: astrid_openhands::ConfirmationHook = std::sync::Arc::new(
+            move |tool: &str, details: &str| {
+                let sink = sink.clone();
+                let tool = tool.to_string();
+                let details = details.to_string();
+                Box::pin(async move {
+                    sink.request(&tool, &details).await
+                })
+            },
+        );
         let result = guard
             .run_turn(
                 input,
@@ -518,6 +533,7 @@ impl Session {
                 &self.openhands_workspace,
                 &self.events,
                 &self.cancel,
+                Some(approvals),
             )
             .await;
         drop(guard);
@@ -1673,6 +1689,69 @@ mod tests {
                 .await
                 .expect("session");
         (session, dir)
+    }
+
+    #[tokio::test]
+    async fn openhands_dead_server_fails_honestly_at_the_session_level() {
+        // #7 work item 4, pinned at the whole-Session level: a dead agent
+        // server fails the turn — Failed(reason) naming openhands, provider
+        // "openhands", a receipted TurnCompleted, and NO invented answer
+        // (no silent ladder slide to another provider either).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener); // nothing is listening there now
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut cfg = AstridConfig::default();
+        cfg.data_dir = dir.path().join("astrid-home");
+        cfg.agent.backend = astrid_core::AgentBackend::Openhands;
+        cfg.openhands.base_url = format!("http://127.0.0.1:{port}");
+        cfg.openhands.timeout_secs = 5;
+        cfg.openhands.poll_interval_ms = 50;
+        cfg.openhands.session_api_key_env = "ASTRID_TEST_OH_DEAD_KEY".to_string();
+        cfg.openhands.llm_api_key_env = "ASTRID_TEST_OH_DEAD_LLM".to_string();
+        std::env::remove_var("ASTRID_TEST_OH_DEAD_KEY");
+        std::env::remove_var("ASTRID_TEST_OH_DEAD_LLM");
+        let (session, mut rx) =
+            Session::new(cfg, dir.path().to_path_buf(), Some(HeadlessApproval::Approve))
+                .await
+                .expect("session");
+        let report = session.turn("list the workspace files").await.expect("turn");
+        match &report.outcome {
+            TurnOutcome::Failed(reason) => {
+                assert!(reason.contains("openhands"), "names the provider: {reason}")
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(report.provider, "openhands");
+        assert!(
+            report.answer.is_none(),
+            "no invented answer: {:?}",
+            report.answer
+        );
+        // The failure is receipted: a TurnCompleted event with Failed landed.
+        // The pump relays mpsc -> broadcast on its own task; give it a
+        // moment, then drain.
+        let mut saw_failed_receipt = false;
+        for _ in 0..50 {
+            while let Ok(ev) = rx.try_recv() {
+                if let Event::TurnCompleted {
+                    outcome: TurnOutcome::Failed(_),
+                    provider,
+                    ..
+                } = ev
+                {
+                    assert_eq!(provider, "openhands");
+                    saw_failed_receipt = true;
+                }
+            }
+            if saw_failed_receipt {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(saw_failed_receipt, "the failure must be receipted");
     }
 
     #[tokio::test]

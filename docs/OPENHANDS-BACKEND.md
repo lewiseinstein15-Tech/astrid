@@ -145,16 +145,35 @@ adb shell run-as ai.astrid.app chmod 600 files/core/secrets/openhands-session.ke
 1. First turn: `POST /api/conversations` with the agent (LLM, tools, skills,
    `mcp_config`, plugins) and the workspace.
 2. `POST /api/conversations/{id}/events` with the user message and `run: true`.
-3. Poll `GET /api/conversations/{id}` and
-   `GET /api/conversations/{id}/events/search?limit=200`, deduplicating by
-   event id.
-4. Map events:
+3. Subscribe to the WebSocket event stream `GET /sockets/events/{id}` —
+   the official live path. The auth frame
+   `{"type":"auth","session_api_key":...}` goes first when a key is
+   configured. `StreamingDeltaEvent.content` maps to live `MessageDelta`
+   deltas and `reasoning_content` to live `ThinkingDelta`; the complete
+   `MessageEvent` that follows is **not re-emitted** when the deltas
+   already delivered its text, and a stream that dies mid-message gets
+   only the missing suffix from the sweep. An action the server holds for
+   confirmation (`ActionEvent` with `UNCONFIRMED`) surfaces as
+   `approval.requested` — the same TUI row / Android popup that answers
+   native tools — and the decision is POSTed back in one
+   `respond_to_confirmation` round-trip with the official payload
+   `{"accept": bool, "reason": str}` (one round-trip covers the pending
+   batch; a headless caller is denied rather than hanging; our own refusal
+   dedupes the server's `UserRejectObservation` so a denial renders
+   `tool.refused` exactly once).
+4. The REST `events/search` sweep (`GET /api/conversations/{id}` for
+   status) remains the floor, deduplicating by event id — older agent
+   servers without a stream keep working. Stop after two
+   `idle`/`finished` polls or on `error`.
 
    | OpenHands | Astrid |
    |---|---|
-   | `MessageEvent` (`llm_message.role = assistant`) | `MessageDelta` |
-   | `ActionEvent` | `ToolStarted` (High risk, redacted args) |
+   | `StreamingDeltaEvent` | live `MessageDelta` / `ThinkingDelta` |
+   | `MessageEvent` (`llm_message.role = assistant`) | `MessageDelta` (deduped against the stream) |
+   | `ActionEvent` | `ToolStarted` (risk from the server's `security_risk`: LOW→safe, MEDIUM→medium, HIGH/absent→high; redacted args) |
+   | `ActionEvent` (held, `UNCONFIRMED`) | `approval.requested` → `respond_to_confirmation` |
    | `ObservationEvent` | `ToolCompleted` / `ToolFailed` |
+   | `UserRejectObservation` | `ToolRefused` (once) |
    | `AgentErrorEvent` | `ToolFailed` |
    | `ConversationErrorEvent` | failed turn |
 
@@ -163,25 +182,49 @@ adb shell run-as ai.astrid.app chmod 600 files/core/secrets/openhands-session.ke
 
 `model_calls` is the number of distinct `llm_response_id`s in the turn.
 
+## Approvals, streaming, failures
+
+- **Approvals**: held `ActionEvent`s surface through Astrid's approval UI
+  (TUI row / Android popup) and the decision flows back with the official
+  `{"accept": bool, "reason": str}` payload. One round-trip covers the
+  pending batch. A headless caller is denied rather than hanging; a denial
+  renders `tool.refused` exactly once (our refusal dedupes the server's
+  `UserRejectObservation`).
+- **Streaming**: the WebSocket event stream delivers token-level deltas;
+  the complete message is deduped against them, and the REST sweep is the
+  floor for servers without a stream. Failures are honest at three
+  levels: a dead server fails naming `openhands`, a 500-ing server's
+  error text carries the HTTP status, and the whole `Session` fails with
+  `Failed(reason)`, provider `openhands`, a receipted `TurnCompleted` and
+  no invented answer.
+
 ## Gaps
 
-- **Approvals** — `confirmation_policy` defaults to `NeverConfirm`. OpenHands
-  `AskUserForConversationAction` events are not yet mapped to Astrid's approval
-  panel. Do not run this backend against an untrusted workspace until that
-  bridge lands.
-- **Hooks** — Astrid's `UserPromptSubmit` and `TurnCompleted` hooks still fire;
-  `PreToolUse`/`PostToolUse` cannot see tools that run on the server.
-- **Streaming** — events are polled, not subscribed over WebSocket, so token
-  deltas arrive at poll granularity.
+- **Hooks** — Astrid's `UserPromptSubmit` and `TurnCompleted` hooks still
+  fire; `PreToolUse`/`PostToolUse` cannot see tools that run on the server.
+- **ask_user question cards** — the server's question prompts surface as
+  plain events, not an interactive card.
 - **Usage** — per-turn token/cost telemetry from `conversation.stats` is not
   mapped yet.
-- **Android/FFI** — `astrid-ffi` builds the same `Session`, so the backend is
-  available, but the host process must supply the env vars (there is no
-  Android secure-store injection yet).
+- **Mid-turn stream reconnects** — a stream that dies mid-turn is healed by
+  the polling sweep (the missing suffix is appended), not by resubscribing
+  mid-turn.
+- **wss (TLS)** — the live by-hand WebSocket path is plain TCP (`http`
+  base URLs); an `https`-only agent server answers through the polling
+  sweep.
 
 ## Tests
 
 `crates/astrid-openhands/tests/mock_server.rs` runs the whole create → send →
-poll → map path against a local HTTP mock; no LLM is involved. The create
+poll → map path against a local HTTP mock; no LLM is involved.
+`tests/ws_stub_server.rs` (#7) is a raw-TCP stub exercising the real REST
+surface *and* a by-hand RFC 6455 WebSocket handshake (SHA-1 accept token,
+masked auth frame swallowed, live frames pushed, close): six hermetic
+integration tests — the streamed turn (deltas live, complete message deduped,
+create payload carries agent/workspace/skills/plugins), bridged approval
+approved (decision reaches the server, observation completes the tool),
+denied (one refusal, honest `DENIED` answer), dead server, 500-ing server,
+and headless denial of a held action — plus the session-level honest-failure
+test in `crates/astrid/src/session.rs`. No network egress beyond loopback. The create
 payload was also validated against a real OpenHands agent-server 1.66.0
 (`201 Created`).

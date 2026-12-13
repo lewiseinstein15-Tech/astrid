@@ -176,10 +176,14 @@ brick the runtime — that choice is printed in the receipt trail.
 `Session::turn` calls `astrid-openhands` instead of the native loop, and the
 local `Roster`, `SkillIndex`, MCP clients and manifest plugins are skipped for
 turns. The client creates one conversation per session, sends each message
-with `run: true`, polls the event search endpoint, and maps
-`MessageEvent`/`ActionEvent`/`ObservationEvent`/`AgentErrorEvent` onto the same
-`Event` enum the TUI already renders.
+with `run: true`, subscribes to the WebSocket event stream (the official
+live path: token deltas land as they are emitted; the REST event search
+sweep is the deduped floor), maps
+`MessageEvent`/`ActionEvent`/`ObservationEvent`/`AgentErrorEvent`/
+`StreamingDeltaEvent` onto the same `Event` enum the TUI already renders,
+and bridges the server's action confirmations through Astrid's approval
+UI back to `respond_to_confirmation` (#7).
 
-Config, event mapping, and the known gaps (approval bridge, streaming,
-Android env injection) live in
+Config, event mapping, and the known gaps (hooks, ask_user question
+cards, usage stats, mid-turn stream reconnects) live in
 [docs/OPENHANDS-BACKEND.md](docs/OPENHANDS-BACKEND.md).

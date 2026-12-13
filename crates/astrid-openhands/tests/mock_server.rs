@@ -130,7 +130,7 @@ async fn run_turn_creates_conversation_and_maps_events() {
     let cancel = AtomicBool::new(false);
 
     let turn = client
-        .run_turn("hi", "turn-1", Path::new("/tmp"), &tx, &cancel)
+        .run_turn("hi", "turn-1", Path::new("/tmp"), &tx, &cancel, None)
         .await
         .unwrap();
     drop(tx);

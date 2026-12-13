@@ -12,13 +12,27 @@
 use astrid_core::{
     now_iso, redact_args, Error, Event, OpenHandsConfig, Receipt, ReceiptStatus, Result, Risk,
 };
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use reqwest::Method;
 use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+
+/// How the session answers an OpenHands action confirmation from Astrid's
+/// approval UI (TUI row, Android popup). The hook receives (tool, details)
+/// and resolves to the approve/deny decision, which is then sent back to
+/// the server. BoxFuture keeps the client free of a dependency on the
+/// tools crate's ApprovalSink while staying async end to end.
+pub type ConfirmationHook = std::sync::Arc<
+    dyn Fn(&str, &str) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync,
+>;
 
 /// One completed OpenHands turn.
 #[derive(Debug, Default)]
@@ -31,6 +45,26 @@ pub struct OpenHandsTurn {
     /// Distinct `llm_response_id`s — a proxy for model calls.
     pub model_calls: usize,
     pub events_seen: usize,
+    /// #7: the live text the StreamingDeltaEvents already delivered, so
+    /// the complete MessageEvent that follows is deduped against it and a
+    /// stream that dies mid-message appends only the missing suffix.
+    pub streamed: String,
+    /// #7: actions the server is holding for confirmation, waiting for
+    /// one respond_to_confirmation round-trip (the payload covers the
+    /// whole batch).
+    pub pending: Vec<PendingAction>,
+    /// #7: call-ids we already rendered tool.refused for — our own denial
+    /// dedupes the server's UserRejectObservation.
+    pub refused: HashSet<String>,
+}
+
+/// One action the server is holding for confirmation (#7).
+#[derive(Debug, Clone)]
+struct PendingAction {
+    action_id: String,
+    tool: String,
+    details: String,
+    call_id: String,
 }
 
 /// Read a secret from the named env var, else from a key file. Returns
@@ -272,7 +306,9 @@ impl OpenHandsClient {
     }
 
     /// Run one user message through OpenHands, streaming mapped events into
-    /// `tx`. Returns the final answer and any conversation error.
+    /// `tx`. `approvals` answers the server's action confirmations from
+    /// Astrid's approval UI and sends the decision back (#7). Returns the
+    /// final answer and any conversation error.
     pub async fn run_turn(
         &mut self,
         text: &str,
@@ -280,6 +316,7 @@ impl OpenHandsClient {
         workspace: &Path,
         tx: &mpsc::Sender<Event>,
         cancel: &AtomicBool,
+        approvals: Option<ConfirmationHook>,
     ) -> Result<OpenHandsTurn> {
         let id = self.ensure_conversation(workspace).await?;
         self.send_message(&id, text).await?;
@@ -288,6 +325,30 @@ impl OpenHandsClient {
         let poll = Duration::from_millis(self.cfg.poll_interval_ms.max(50));
         let mut out = OpenHandsTurn::default();
         let mut terminal_polls = 0u8;
+
+        // #7 streaming: subscribe to the WebSocket event stream first —
+        // the official live path — for token-level liveness instead of
+        // waiting for a poll tick. A missing or failed stream (older agent
+        // server, wss-only deployment, stream dies mid-turn) falls back to
+        // the events/search polling sweep, which alone still yields
+        // per-event updates.
+        if let Err(e) = self
+            .stream_events(&id, turn_id, tx, cancel, &deadline, &mut out, &approvals)
+            .await
+        {
+            tracing::debug!("openhands: event stream unavailable, polling only: {e}");
+        }
+        if cancel.load(Ordering::SeqCst) {
+            let _ = self
+                .request(
+                    Method::POST,
+                    &format!("/api/conversations/{id}/pause"),
+                    None,
+                )
+                .await;
+            out.cancelled = true;
+            return Ok(out);
+        }
 
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -310,26 +371,12 @@ impl OpenHandsClient {
             }
 
             for raw in self.new_events(&id).await? {
-                out.events_seen += 1;
-                if let Some(response_id) = raw
-                    .get("llm_response_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    self.responses.insert(response_id.to_string());
-                }
-                if raw.get("kind").and_then(Value::as_str) == Some("ConversationErrorEvent") {
-                    let code = raw.get("code").and_then(Value::as_str).unwrap_or("error");
-                    let detail = raw.get("detail").and_then(Value::as_str).unwrap_or("");
-                    out.error = Some(format!("{code}: {detail}"));
-                }
-                if let Some(ev) = map_event(&raw, turn_id) {
-                    if let Event::MessageDelta { text, .. } = &ev {
-                        out.answer = Some(text.clone());
-                    }
-                    let _ = tx.send(ev).await;
-                }
+                self.absorb_event(&raw, turn_id, tx, &mut out).await?;
             }
+            // The sweep found everything the server has so far: answer any
+            // actions it is still holding for confirmation (#7), in one
+            // respond_to_confirmation round-trip.
+            self.flush_pending(&id, tx, &mut out, &approvals).await;
             out.model_calls = self.responses.len();
 
             let status = self.status(&id).await?;
@@ -351,6 +398,513 @@ impl OpenHandsClient {
             tokio::time::sleep(poll).await;
         }
     }
+
+    /// One raw server event: count it, map it, forward it — and when it is
+    /// an action awaiting confirmation, ask Astrid's approval UI and send
+    /// the decision back to the server (#7).
+    async fn absorb_event(
+        &mut self,
+        raw: &Value,
+        turn_id: &str,
+        tx: &mpsc::Sender<Event>,
+        out: &mut OpenHandsTurn,
+    ) -> Result<()> {
+        out.events_seen += 1;
+        if let Some(response_id) = raw
+            .get("llm_response_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.responses.insert(response_id.to_string());
+        }
+        if raw.get("kind").and_then(Value::as_str) == Some("ConversationErrorEvent") {
+            let code = raw.get("code").and_then(Value::as_str).unwrap_or("error");
+            let detail = raw.get("detail").and_then(Value::as_str).unwrap_or("");
+            out.error = Some(format!("{code}: {detail}"));
+        }
+
+        // #7 live token deltas: content streams to the UI the moment the
+        // server emits it; reasoning_content streams as ThinkingDelta. The
+        // deltas accumulate into `out.streamed` so the complete
+        // MessageEvent that follows can be deduped against them.
+        if raw.get("kind").and_then(Value::as_str) == Some("StreamingDeltaEvent") {
+            out.events_seen += 1;
+            if let Some(content) = raw.get("content").and_then(Value::as_str) {
+                if !content.is_empty() {
+                    out.streamed.push_str(content);
+                    out.answer = Some(out.streamed.clone());
+                    let _ = tx
+                        .send(Event::MessageDelta {
+                            turn_id: turn_id.to_string(),
+                            text: content.to_string(),
+                        })
+                        .await;
+                }
+            }
+            if let Some(reasoning) = raw.get("reasoning_content").and_then(Value::as_str) {
+                if !reasoning.is_empty() {
+                    let _ = tx
+                        .send(Event::ThinkingDelta {
+                            turn_id: turn_id.to_string(),
+                            text: reasoning.to_string(),
+                        })
+                        .await;
+                }
+            }
+            return Ok(());
+        }
+
+        // #7 approval bridge, phase 1: an ActionEvent the server is holding
+        // surfaces later as approval.requested — answered in one
+        // respond_to_confirmation round-trip by flush_pending(), whose
+        // official payload covers the whole pending batch.
+        if raw.get("kind").and_then(Value::as_str) == Some("ActionEvent")
+            && raw.get("action_confirmation_status").and_then(Value::as_str)
+                == Some("UNCONFIRMED")
+        {
+            let action_id = raw
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let tool = raw
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or("action")
+                .to_string();
+            let action = raw.get("action").cloned().unwrap_or(Value::Null);
+            let details = serde_json::to_string(&redact_args(&action)).unwrap_or_default();
+            let call_id = raw
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("openhands-call")
+                .to_string();
+            out.pending.push(PendingAction {
+                action_id,
+                tool,
+                details,
+                call_id,
+            });
+        }
+
+        // #7 a rejection the server reports back: exactly one tool.refused.
+        // Our own denial in flush_pending() already rendered the refusal, so
+        // the UserRejectObservation the server then emits must not repeat it.
+        if is_user_rejection(raw) {
+            let call_id = raw
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .or_else(|| raw.get("id").and_then(Value::as_str))
+                .unwrap_or("openhands-call")
+                .to_string();
+            if !out.refused.contains(&call_id) {
+                out.refused.insert(call_id.clone());
+                let tool = raw
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("action")
+                    .to_string();
+                let _ = tx
+                    .send(Event::ToolRefused {
+                        call_id,
+                        tool,
+                        reason: "user rejected".to_string(),
+                    })
+                    .await;
+            }
+            return Ok(());
+        }
+
+        if let Some(ev) = map_event(raw, turn_id) {
+            if let Event::MessageDelta { text, .. } = &ev {
+                // #7: the complete message is NOT re-emitted when the
+                // deltas already delivered its text; a stream that died
+                // mid-message appends only the missing suffix.
+                let streamed = out.streamed.as_str();
+                if !streamed.is_empty() {
+                    if streamed.starts_with(text.as_str()) {
+                        return Ok(()); // deltas already delivered all of it
+                    }
+                    if text.starts_with(streamed) {
+                        let suffix = text[streamed.len()..].to_string();
+                        if suffix.is_empty() {
+                            return Ok(());
+                        }
+                        out.answer = Some(text.clone());
+                        let _ = tx
+                            .send(Event::MessageDelta {
+                                turn_id: turn_id.to_string(),
+                                text: suffix,
+                            })
+                            .await;
+                        return Ok(());
+                    }
+                }
+                out.answer = Some(text.clone());
+            }
+            let _ = tx.send(ev).await;
+        }
+        Ok(())
+    }
+
+    /// #7 phase 2 of the approval bridge: every held action surfaces as
+    /// approval.requested through the same TUI row / Android popup that
+    /// answers native tools; the batch decision goes back in ONE
+    /// respond_to_confirmation round-trip with the official payload
+    /// `{"accept": bool, "reason": str}`. A headless caller with no sink
+    /// is DENIED rather than hanging.
+    async fn flush_pending(
+        &mut self,
+        conversation_id: &str,
+        tx: &mpsc::Sender<Event>,
+        out: &mut OpenHandsTurn,
+        approvals: &Option<ConfirmationHook>,
+    ) {
+        if out.pending.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut out.pending);
+        let mut accept = true;
+        for action in &batch {
+            let _ = tx
+                .send(Event::ApprovalRequested {
+                    approval_id: action.action_id.clone(),
+                    tool: action.tool.clone(),
+                    details: action.details.clone(),
+                })
+                .await;
+            let approved = match approvals {
+                Some(hook) => hook(&action.tool, &action.details).await,
+                // Headless: deny rather than hang.
+                None => false,
+            };
+            accept = accept && approved;
+            let _ = tx
+                .send(Event::ApprovalResolved {
+                    approval_id: action.action_id.clone(),
+                    approved,
+                })
+                .await;
+            if !approved {
+                out.refused.insert(action.call_id.clone());
+                let _ = tx
+                    .send(Event::ToolRefused {
+                        call_id: action.call_id.clone(),
+                        tool: action.tool.clone(),
+                        reason: "confirmation rejected".to_string(),
+                    })
+                    .await;
+            }
+        }
+        let body = json!({
+            "accept": accept,
+            "reason": if accept { "approved in Astrid" } else { "rejected in Astrid" },
+        });
+        let _ = self
+            .request(
+                Method::POST,
+                &format!(
+                    "/api/conversations/{conversation_id}/events/respond_to_confirmation"
+                ),
+                Some(body),
+            )
+            .await;
+    }
+
+    /// Subscribe to the conversation's WebSocket event stream — the
+    /// official live path (#7): `GET /sockets/events/{id}`, the auth frame
+    /// `{"type":"auth","session_api_key":...}` first when a key is
+    /// configured, then one JSON event per text frame, absorbed exactly
+    /// like a polled event with held actions answered after each frame.
+    /// The server closing the stream (or any failure) simply returns: the
+    /// events/search sweep in run_turn remains the floor, so older agent
+    /// servers without a stream keep working. A stream that dies
+    /// mid-message is healed by the sweep — the complete MessageEvent
+    /// appends only the missing suffix. Plain TCP only (http base URLs):
+    /// an https-only deployment answers through the polling sweep too.
+    async fn stream_events(
+        &mut self,
+        conversation_id: &str,
+        turn_id: &str,
+        tx: &mpsc::Sender<Event>,
+        cancel: &AtomicBool,
+        deadline: &Instant,
+        out: &mut OpenHandsTurn,
+        approvals: &Option<ConfirmationHook>,
+    ) -> Result<()> {
+        let base = self.cfg.base_url.trim_end_matches('/');
+        let stripped = base.strip_prefix("http://").ok_or_else(|| {
+            Error::Provider(
+                "openhands stream: wss (TLS) live stream not supported; polling only".to_string(),
+            )
+        })?;
+        let host_port = stripped.split('/').next().unwrap_or(stripped);
+        let (host, port) = match host_port.rsplit_once(':') {
+            Some((h, p)) => {
+                let port: u16 = p.parse().map_err(|_| {
+                    Error::Provider(format!("openhands stream: bad port in {host_port}"))
+                })?;
+                (h.to_string(), port)
+            }
+            None => (host_port.to_string(), 80),
+        };
+
+        let mut sock = tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| Error::Provider("openhands stream: connect timed out".to_string()))?
+        .map_err(|e| Error::Provider(format!("openhands stream: {e}")))?;
+
+        // By-hand RFC 6455 handshake: a 16-byte nonce, base64; the server
+        // proves itself with the SHA-1 accept token.
+        let key = B64.encode(ws_nonce());
+        let req = format!(
+            "GET /sockets/events/{conversation_id} HTTP/1.1\r\n\
+             Host: {host_port}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        sock.write_all(req.as_bytes())
+            .await
+            .map_err(|e| Error::Provider(format!("openhands stream: write handshake: {e}")))?;
+        let mut head: Vec<u8> = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut byte))
+                .await
+                .map_err(|_| {
+                    Error::Provider("openhands stream: handshake timed out".to_string())
+                })?
+                .map_err(|e| {
+                    Error::Provider(format!("openhands stream: read handshake: {e}"))
+                })?;
+            if n == 0 {
+                return Err(Error::Provider(
+                    "openhands stream: closed during handshake".to_string(),
+                ));
+            }
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+            if head.len() > 8192 {
+                return Err(Error::Provider(
+                    "openhands stream: oversized handshake head".to_string(),
+                ));
+            }
+        }
+        let head = String::from_utf8_lossy(&head).to_string();
+        if !head.starts_with("HTTP/1.1 101") && !head.starts_with("HTTP/1.0 101") {
+            return Err(Error::Provider(format!(
+                "openhands stream: not upgraded: {}",
+                head.lines().next().unwrap_or("")
+            )));
+        }
+        let accept = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("sec-websocket-accept")
+                    .then(|| v.trim().to_string())
+            })
+            .ok_or_else(|| {
+                Error::Provider("openhands stream: no accept token".to_string())
+            })?;
+        let mut hasher = Sha1::new();
+        hasher.update(key.as_bytes());
+        hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        let expected = B64.encode(hasher.finalize());
+        if accept != expected {
+            return Err(Error::Provider(
+                "openhands stream: accept token mismatch".to_string(),
+            ));
+        }
+
+        // The auth frame: client frames are always masked (RFC 6455 §5.3).
+        if let Some(session_key) = &self.session_key {
+            let auth = json!({"type": "auth", "session_api_key": session_key});
+            let frame = ws_client_frame(0x1, auth.to_string().as_bytes());
+            sock.write_all(&frame)
+                .await
+                .map_err(|e| Error::Provider(format!("openhands stream: auth frame: {e}")))?;
+        }
+
+        let mut msg_buf: Vec<u8> = Vec::new(); // accumulates a fragmented message
+        loop {
+            if cancel.load(Ordering::SeqCst) || Instant::now() >= *deadline {
+                return Ok(());
+            }
+            let frame = match tokio::time::timeout(
+                Duration::from_secs(5),
+                ws_read_frame(&mut sock),
+            )
+            .await
+            {
+                // Five quiet seconds: re-check cancel/deadline, then keep
+                // waiting — the stream is quiet, not dead.
+                Err(_) => continue,
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(f)) => f,
+            };
+            match frame.opcode {
+                // Server closed the stream: answer close, then let the
+                // polling sweep take over.
+                0x8 => {
+                    let _ = sock.write_all(&ws_client_frame(0x8, &[])).await;
+                    return Ok(());
+                }
+                0x9 => {
+                    // Ping: answer with a pong, masked like every client frame.
+                    let _ = sock.write_all(&ws_client_frame(0xA, &frame.payload)).await;
+                    continue;
+                }
+                0xA => continue, // unsolicited pong: ignore
+                0x0 => {
+                    // Continuation of a fragmented message.
+                    msg_buf.extend_from_slice(&frame.payload);
+                    if !frame.fin {
+                        continue;
+                    }
+                }
+                _ => {
+                    if !frame.fin {
+                        msg_buf = frame.payload;
+                        continue;
+                    }
+                    msg_buf = frame.payload;
+                }
+            }
+            let payload = String::from_utf8_lossy(&msg_buf).to_string();
+            match serde_json::from_str::<Value>(&payload) {
+                Ok(raw) => {
+                    let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !id.is_empty() && !self.seen.insert(id.to_string()) {
+                        continue; // the REST sweep may already have delivered it
+                    }
+                    self.absorb_event(&raw, turn_id, tx, out).await?;
+                    // Answer any actions the frames just held.
+                    self.flush_pending(conversation_id, tx, out, approvals).await;
+                }
+                Err(_) => tracing::debug!("openhands stream: unparseable frame"),
+            }
+        }
+    }
+}
+
+/// The server's echo of a rejected action: a UserRejectObservation in any
+/// of the shapes the agent server emits. It maps to tool.refused — unless
+/// our own denial already rendered the refusal for that call (#7).
+fn is_user_rejection(raw: &Value) -> bool {
+    let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind == "UserRejectObservation" {
+        return true;
+    }
+    if kind == "ObservationEvent" {
+        if let Some(obs) = raw.get("observation") {
+            for key in ["type", "observation_type", "class", "kind"] {
+                if obs.get(key).and_then(Value::as_str) == Some("UserRejectObservation") {
+                    return true;
+                }
+            }
+        }
+        if raw.get("tool_name").and_then(Value::as_str) == Some("user_reject") {
+            return true;
+        }
+    }
+    false
+}
+
+/// A decoded server frame (server -> client, unmasked).
+struct WsFrame {
+    fin: bool,
+    opcode: u8,
+    payload: Vec<u8>,
+}
+
+/// Read one full WebSocket frame from the socket. A masked server frame
+/// is tolerated (unmasked per spec, but we decode it anyway).
+async fn ws_read_frame(sock: &mut TcpStream) -> Result<WsFrame> {
+    macro_rules! rd {
+        ($n:expr, $what:literal) => {{
+            let mut buf = vec![0u8; $n];
+            sock.read_exact(&mut buf).await.map_err(|e| {
+                Error::Provider(format!("openhands stream: {}: {e}", $what))
+            })?;
+            buf
+        }};
+    }
+    let header = rd!(2, "read frame header");
+    let fin = header[0] & 0x80 != 0;
+    let opcode = header[0] & 0x0F;
+    let masked = header[1] & 0x80 != 0;
+    let len7 = header[1] & 0x7F;
+    let len: u64 = match len7 {
+        126 => {
+            let b = rd!(2, "read frame len16");
+            u16::from_be_bytes([b[0], b[1]]) as u64
+        }
+        127 => {
+            let b = rd!(8, "read frame len64");
+            let mut a = [0u8; 8];
+            a.copy_from_slice(&b);
+            u64::from_be_bytes(a)
+        }
+        n => n as u64,
+    };
+    let mask = if masked {
+        let b = rd!(4, "read frame mask");
+        Some([b[0], b[1], b[2], b[3]])
+    } else {
+        None
+    };
+    let mut payload = rd!(len as usize, "read frame payload");
+    if let Some(m) = mask {
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= m[i % 4];
+        }
+    }
+    Ok(WsFrame { fin, opcode, payload })
+}
+
+/// Build a masked client frame (RFC 6455 §5.3: every client frame is
+/// masked). The nonce is process-unique, not a security token.
+fn ws_client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let raw = ws_nonce();
+    let mask = [raw[0], raw[1], raw[2], raw[3]];
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push(0x80 | opcode); // FIN + opcode
+    if payload.len() < 126 {
+        out.push(0x80 | payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        out.push(0x80 | 126);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        out.push(0x80 | 127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    out.extend_from_slice(&mask);
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    out
+}
+
+/// 16 handshake-nonce bytes: time and a process-unique counter. Only ever
+/// used inside the Sec-WebSocket-Key.
+fn ws_nonce() -> [u8; 16] {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&t.to_be_bytes());
+    out[8..].copy_from_slice(&(c ^ t.rotate_left(17)).to_be_bytes());
+    out
 }
 
 /// Map one OpenHands event to Astrid's event taxonomy. Unknown kinds are
@@ -387,11 +941,18 @@ fn map_event(raw: &Value, turn_id: &str) -> Option<Event> {
                 .unwrap_or("openhands-call")
                 .to_string();
             let args = raw.get("action").cloned().unwrap_or(Value::Null);
+            // #7: the receipt carries the server's own risk grade
+            // (LOW -> safe, MEDIUM -> medium, HIGH/absent/unknown -> high).
+            let risk = match raw.get("security_risk").and_then(Value::as_str) {
+                Some("LOW") => Risk::Safe,
+                Some("MEDIUM") => Risk::Medium,
+                _ => Risk::High,
+            };
             Some(Event::ToolStarted {
                 receipt: Receipt {
                     call_id,
                     tool,
-                    risk: Risk::High,
+                    risk,
                     args_json: redact_args(&args).to_string(),
                     started_at: raw
                         .get("timestamp")

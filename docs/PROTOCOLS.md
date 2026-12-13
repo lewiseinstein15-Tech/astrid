@@ -82,6 +82,12 @@ PermissionDenied, PostToolUse, PostToolUseFailure, TurnCompleted`
 - Path confinement: every filesystem tool resolves through
   `confinement::resolve_within(root, path)` — canonicalized, segment-boundary
   checked, no `..` escape, symlink-resolved.
+- OpenHands backend note (#7): server-side action confirmations ride these
+  same approval events — `approval.requested` / `approval.resolved`
+  surface the server's held actions through the same TUI row and Android
+  sheet, and the decision flows back via `respond_to_confirmation`
+  (`{"accept": bool, "reason": str}`, one round-trip per pending batch;
+  headless callers are denied rather than hanging).
 
 ## 5. Provider ladder contract v1
 
