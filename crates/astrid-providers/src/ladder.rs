@@ -146,10 +146,10 @@ fn parse_retry_after(error: &str) -> Option<Duration> {
 impl ProviderLadder {
     /// Build rungs in config order; a rung is configured iff the providers map
     /// holds the id with BOTH base_url and model set. Built-in rungs
-    /// (kilo-auto/free, pollinations) are always configured — a config entry
-    /// for their id overrides the built-in endpoint. Unconfigured rungs stay
-    /// as skipped placeholders so the ladder's shape is visible in receipts.
-    /// The offline provider is appended last, always.
+    /// (kilo-auto/free, pollinations, llm7, ovhcloud) are always configured —
+    /// a config entry for their id overrides the built-in endpoint.
+    /// Unconfigured rungs stay as skipped placeholders so the ladder's shape
+    /// is visible in receipts. The offline provider is appended last, always.
     pub fn from_config(cfg: &ProvidersConfig) -> Self {
         let mut rungs: Vec<Rung> = Vec::new();
         // The on-device model, when installed, is tried first: free, private
@@ -1095,13 +1095,19 @@ mod tests {
 
     #[tokio::test]
     async fn builtin_rungs_lead_the_default_ladder_and_hermetic_mode_skips_them() {
-        // Fresh-install default: the two built-in keyless rungs, then offline.
+        // Fresh-install default: the four built-in keyless rungs, then offline.
         let ladder = ProviderLadder::from_config(&ProvidersConfig::default());
         let summary = ladder.rung_summary();
-        assert_eq!(summary.len(), 3, "kilo, pollinations, offline");
+        assert_eq!(
+            summary.len(),
+            5,
+            "kilo, pollinations, llm7, ovhcloud, offline"
+        );
         assert!(summary[0].starts_with("kilo-auto/free"), "{}", summary[0]);
         assert!(summary[1].starts_with("pollinations"), "{}", summary[1]);
-        assert!(summary[2].starts_with("offline"), "{}", summary[2]);
+        assert!(summary[2].starts_with("llm7"), "{}", summary[2]);
+        assert!(summary[3].starts_with("ovhcloud"), "{}", summary[3]);
+        assert!(summary[4].starts_with("offline"), "{}", summary[4]);
 
         // Hermetic mode excludes the built-ins WITHOUT hiding them: each
         // attempt carries its skip reason, then offline serves.
@@ -1110,13 +1116,13 @@ mod tests {
         let ladder = ProviderLadder::from_config(&cfg);
         let out = ladder.chat(&req()).await.unwrap();
         assert_eq!(out.provider_id, "offline");
-        assert_eq!(out.ladder_slid, 2, "both built-ins skipped as local_only");
+        assert_eq!(out.ladder_slid, 4, "all four built-ins skipped as local_only");
         let reasons: Vec<&str> = out
             .attempts
             .iter()
             .filter_map(|a| a.skipped_reason.as_deref())
             .collect();
-        assert_eq!(reasons.len(), 2);
+        assert_eq!(reasons.len(), 4);
         assert!(reasons.iter().all(|r| r.contains("local_only=true")));
     }
 

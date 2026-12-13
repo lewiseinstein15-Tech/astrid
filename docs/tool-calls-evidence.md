@@ -51,9 +51,33 @@ native tool support cannot be proven today. Decision: `pollinations` is a
 tool block; the core parses and runs it). If a later probe proves native
 `tool_calls`, flip the rung to `native`.
 
+## llm7 / ovhcloud — keyless chat proven, native tool call quota-blocked (2026-12-13)
+
+Both rungs answered a plain chat request with HTTP 200 and no account:
+
+```
+POST https://api.llm7.io/v1/chat/completions
+Authorization: Bearer unused
+{"model":"gpt-oss:20b", ...}                       → HTTP 200
+
+POST https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions
+(no Authorization header)
+{"model":"Mistral-Small-3.2-24B-Instruct-2506", ...} → HTTP 200
+```
+
+A follow-up tool-call probe hit the per-IP free budget instead of the model:
+LLM7 returned `429 insufficient_quota` (free allowance spent) and OVHcloud
+returned `429 API rate limit exceeded` (2 requests/minute per model per IP).
+So native `tool_calls` are **advertised by both models but not yet proven
+live**; both rungs use `native`, which is the OpenAI-compatible default and
+degrades to a plain answer if the model ignores the `tools` array. A config
+override can force `protocol = "text"` if a model misbehaves.
+
 ## Decisions encoded in 0.1.6.2
 
 - `kilo-auto/free` → **native** tool protocol (proven above, stream + non-stream).
 - `pollinations` → **text** tool protocol (unproven; falls back gracefully).
+- `llm7` / `ovhcloud` → **native** tool protocol (chat proven; tool call
+  unproven because the free budget was spent before the probe).
 - Any rung that fails to answer its FIRST token within 30 s (configurable
   `first_token_timeout_secs`) is narrated as failed and the ladder slides.

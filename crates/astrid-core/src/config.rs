@@ -79,7 +79,7 @@ impl std::fmt::Debug for ProviderConfig {
 /// Built-in keyless rung ids, in default try-order. Canonically defined here
 /// (the config crate cannot depend on providers); astrid-providers::builtin
 /// mirrors this list and its tests assert the two never drift apart.
-pub const BUILTIN_LADDER: [&str; 2] = ["kilo-auto/free", "pollinations"];
+pub const BUILTIN_LADDER: [&str; 4] = ["kilo-auto/free", "pollinations", "llm7", "ovhcloud"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -182,7 +182,7 @@ fn is_default_local_first_token_secs(v: &u64) -> bool {
 }
 
 impl Default for ProvidersConfig {
-    /// A fresh install gets the two built-in keyless rungs first (proven
+    /// A fresh install gets the built-in keyless rungs first (proven
     /// endpoints — see astrid-providers/src/builtin.rs), the user's own
     /// providers after, and the offline agent is implicit and last.
     fn default() -> Self {

@@ -105,11 +105,11 @@ fun SettingsScreen(bridge: Bridge, onMenu: () -> Unit, onOpen: (Screen) -> Unit)
             subtitle = if (configured) {
                 "${provider!!.baseUrl} · ${provider!!.model.ifEmpty { "default model" }}"
             } else {
-                // Honest: two keyless built-ins answer first, offline last —
+                // Honest: four keyless built-ins answer first, offline last —
                 // the real order lives in Settings > Providers.
-                "kilo-auto/free and Pollinations answer first; offline last"
+                "Kilo, Pollinations, LLM7 and OVHcloud answer first; offline last"
             },
-            chipLabel = if (configured) "Configured" else "2 built-in",
+            chipLabel = if (configured) "Configured" else "4 built-in",
             tag = "settings/provider",
             onClick = { onOpen(Screen.Providers) }
         )

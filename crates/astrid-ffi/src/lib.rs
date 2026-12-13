@@ -218,7 +218,8 @@ pub struct LadderRungRecord {
     pub id: String,
     /// One line of plain language: what this rung is.
     pub desc: String,
-    /// True for the built-in keyless lanes (kilo-auto/free, pollinations).
+    /// True for the built-in keyless lanes (kilo-auto/free, pollinations,
+    /// llm7, ovhcloud).
     pub builtin: bool,
 }
 
@@ -2384,11 +2385,14 @@ impl Bridge {
     /// failure carries the RAW error chain — never swallowed, never pretty.
     pub fn net_selftest(&self, rung_id: String) -> Result<NetSelfTestReport, BridgeError> {
         let rung_id = rung_id.trim().to_string();
-        let (base_url, chat_path, model) = match astrid_providers::builtin_rung(&rung_id) {
+        let (base_url, chat_path, model, key) = match astrid_providers::builtin_rung(&rung_id) {
             Some(b) => (
                 b.base_url.to_string(),
                 b.chat_path.to_string(),
                 b.model.to_string(),
+                // LLM7's free tier requires a bearer token even though it is
+                // keyless; the built-in rung carries the literal "unused".
+                b.key.map(str::to_string),
             ),
             None if rung_id == "offline" => {
                 return Ok(NetSelfTestReport {
@@ -2405,6 +2409,7 @@ impl Bridge {
                 let cfg = custom_provider_cfg(self)?.ok_or_else(|| BridgeError::Io {
                     msg: format!("rung {rung_id} is not a configured provider"),
                 })?;
+                let key = (!cfg.api_key.is_empty()).then(|| cfg.api_key.clone());
                 (
                     cfg.base_url.clone(),
                     "/chat/completions".to_string(),
@@ -2413,6 +2418,7 @@ impl Bridge {
                     } else {
                         cfg.model.clone()
                     },
+                    key,
                 )
             }
         };
@@ -2449,7 +2455,11 @@ impl Bridge {
 
                 // HTTPS handshake + models listing.
                 let t0 = Instant::now();
-                match client.get(format!("{base_url}/models")).send().await {
+                let mut models_req = client.get(format!("{base_url}/models"));
+                if let Some(k) = key.as_deref() {
+                    models_req = models_req.bearer_auth(k);
+                }
+                match models_req.send().await {
                     Ok(resp) => {
                         let status = resp.status();
                         let ms = t0.elapsed().as_millis() as u64;
@@ -2481,12 +2491,13 @@ impl Bridge {
                     "messages": [{"role": "user", "content": "Say hi in 3 words"}],
                     "max_tokens": 512,
                 });
-                match client
+                let mut chat_req = client
                     .post(format!("{base_url}{chat_path}"))
-                    .json(&body)
-                    .send()
-                    .await
-                {
+                    .json(&body);
+                if let Some(k) = key.as_deref() {
+                    chat_req = chat_req.bearer_auth(k);
+                }
+                match chat_req.send().await {
                     Ok(resp) => {
                         let status = resp.status();
                         let text = resp.text().await.unwrap_or_default();
@@ -3273,7 +3284,13 @@ mod tests {
         // Fresh install: built-ins first; the user's rung follows.
         assert_eq!(
             ladder_order(None, Some("mine".to_string())),
-            vec!["kilo-auto/free".to_string(), "pollinations".to_string(), "mine".to_string()]
+            vec![
+                "kilo-auto/free".to_string(),
+                "pollinations".to_string(),
+                "llm7".to_string(),
+                "ovhcloud".to_string(),
+                "mine".to_string()
+            ]
         );
     }
 
