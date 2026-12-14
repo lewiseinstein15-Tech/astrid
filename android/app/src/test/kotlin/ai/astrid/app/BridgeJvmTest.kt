@@ -108,6 +108,20 @@ class BridgeJvmTest {
         assertTrue(bridge.uptimeMs() >= before, "uptime must be monotonic")
     }
 
+    /**
+     * Issue #11: MainActivity's onStop fires this on every backgrounding
+     * and onTrimMemory fires it under pressure — with or without an
+     * installed model, with or without a warm engine. It must be a cheap
+     * no-op that never throws and never claims it dropped weights that
+     * were not resident.
+     */
+    @Test
+    fun unloadLocalModelIsASafeNoopWithNothingResident() {
+        val bridge = Bridge()
+        assertTrue(!bridge.unloadLocalModel(), "nothing is resident")
+        assertTrue(!bridge.unloadLocalModel(), "stays a no-op when repeated")
+    }
+
     @Test
     fun aChatTurnThroughTheFullCoreProducesAReply() {
         val dir = File(System.getProperty("java.io.tmpdir"), "astrid-jvm-chat-${System.nanoTime()}")

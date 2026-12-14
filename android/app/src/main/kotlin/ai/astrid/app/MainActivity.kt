@@ -76,26 +76,65 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         ai.astrid.app.AppVisibility.visible = false
         super.onStop()
+        // Issue #11: the field report's process outlived the user's swipe
+        // by five minutes with the on-device model still resident, and lmkd
+        // took it for memory. onTrimMemory is a courtesy the killer does not
+        // always pay a cached process; onStop is the one signal we can rely
+        // on. Nothing in the background needs the weights — TaskWorker only
+        // writes audit rows — and the engine's own mutex makes a live turn
+        // finish first. The next local turn pays the reload (~10 s); the
+        // phone keeps its RAM.
+        if (LocalModelMemoryPolicy.unloadOnUiHidden()) {
+            releaseLocalModel("ui hidden")
+        }
     }
 
     /**
-     * Give the on-device weights back before the system decides to take them.
-     * A 1.5B model is ~1.6 GB resident; when another app needs memory the
-     * low-memory killer ends this process, and the user sees a dead phone
-     * rather than a slow reply. Unloading on our own terms costs the next
-     * load (~10 s) and keeps the app alive.
+     * Give the on-device weights back before the system decides to take
+     * them. A phone model is 270 MB–1.1 GB resident; when another app needs
+     * memory the low-memory killer ends this process, and the user sees a
+     * dead phone rather than a slow reply. Unloading on our own terms
+     * costs the next load (~10 s) and keeps the app alive.
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            // The mutex is held for a whole turn, so never do this on the UI
-            // thread: a turn in flight would freeze the frame.
-            Thread {
-                runCatching {
-                    if (AstridBridge.isReady()) AstridBridge.bridge.unloadLocalModel()
-                }
-            }.apply { isDaemon = true }.start()
+        if (LocalModelMemoryPolicy.unloadOnTrim(level)) {
+            releaseLocalModel(trimMemoryLevelName(level))
         }
+    }
+
+    /**
+     * Hand the weights back from a daemon thread: the engine mutex is held
+     * for a whole turn, so a turn in flight finishes first, then the weights
+     * drop, and the next local turn reloads them. The drop is written to
+     * Live trace — the next field report gets evidence, not archaeology.
+     */
+    private fun releaseLocalModel(reason: String) {
+        Thread {
+            runCatching {
+                if (!AstridBridge.isReady()) return@runCatching
+                if (AstridBridge.bridge.unloadLocalModel()) {
+                    runCatching {
+                        AstridBridge.bridge.appendEvent(
+                            LocalModelMemoryPolicy.UNLOAD_EVENT,
+                            reason,
+                        )
+                    }
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** The human-readable trim level for the Live-trace event. */
+    private fun trimMemoryLevelName(level: Int): String = when (level) {
+        android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "memory complete"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> "memory moderate"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "memory background"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "ui hidden"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> "running critical"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> "running low"
+        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> "running moderate"
+        else -> "memory level $level"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
