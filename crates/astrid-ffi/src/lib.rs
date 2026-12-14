@@ -699,9 +699,9 @@ fn secret_available(env_name: &str, file: Option<&Path>) -> bool {
         && std::env::var(env_name)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false)
-        {
-            return true;
-        }
+    {
+        return true;
+    }
     file.and_then(|path| std::fs::read_to_string(path).ok())
         .map(|raw| !raw.trim().is_empty())
         .unwrap_or(false)
@@ -1336,32 +1336,16 @@ impl Bridge {
     }
 
     /// Drop the on-device weights. Called when the system says memory is
-    /// tight or the app is going to the background: a 1.5B model held
+    /// tight or the UI has gone to the background: a 1.5B model held
     /// resident is the first thing the low-memory killer takes, and taking
     /// it back on our terms beats being killed while the user is elsewhere.
-    /// The next turn pays the load again. Returns whether anything was held.
+    /// Every resident engine goes, not just the configured path — switching
+    /// models strands the replaced rung's weights in the shared map, and a
+    /// backgrounded app paying two models' RAM is exactly what lmkd kills
+    /// first (issue #11's field report). The next turn pays the load again.
+    /// Returns whether anything was held.
     pub fn unload_local_model(&self) -> bool {
-        let Ok(dir) = self.attached_data_dir() else {
-            return false;
-        };
-        let Ok((cfg, _)) = AstridConfig::load(&dir) else {
-            return false;
-        };
-        let Some(gguf) = cfg.providers.local.model_path.clone() else {
-            return false;
-        };
-        let Some(tok) = cfg.providers.local.tokenizer_path.clone() else {
-            return false;
-        };
-        let provider = astrid_providers::LocalProvider::new(
-            gguf,
-            tok,
-            cfg.providers.local.n_ctx,
-            cfg.providers.local.max_tokens,
-            cfg.providers.local.temperature,
-            local_protocol(&cfg.providers.local),
-        );
-        provider.unload()
+        astrid_providers::unload_all_engines() > 0
     }
 
     /// Load the on-device model now rather than inside the first turn.
@@ -3567,7 +3551,7 @@ mod tests {
         // conversation — and re-opens do not pile up empty chat rows.
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge");
         // 1. First open: no active chat -> one is created, empty.
         let first = b.ensure_fresh_chat().expect("fresh chat");
@@ -3711,7 +3695,7 @@ mod tests {
     fn send_with_files_ingests_links_and_dedupes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         let src = dir.path().join("report.md");
@@ -3733,7 +3717,7 @@ mod tests {
     fn uploads_are_copied_hashed_and_listed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         let src = dir.path().join("note.md");
@@ -3751,7 +3735,7 @@ mod tests {
     fn memory_rules_connectors_persist() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         b.remember("coffee".into(), "Oat latte, no sugar".into()).expect("remember");
@@ -3792,10 +3776,20 @@ mod tests {
     }
 
     #[test]
+    fn unload_local_model_without_weights_is_a_no_op() {
+        // Nothing is loaded in this process, so nothing is held to drop.
+        // The call must still walk the whole shared map rather than panic
+        // on a missing config — that is the guarantee the backgrounded
+        // app relies on when lmkd is circling.
+        let b = Bridge::new();
+        assert!(!b.unload_local_model());
+    }
+
+    #[test]
     fn memory_cache_updates_after_remember_and_forget() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
         let id = b
             .remember("deploy note".into(), "the body".into())
@@ -3818,7 +3812,7 @@ mod tests {
     fn the_shell_surface_asks_denies_runs_and_refuses_outside_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         // Read-only commands run free, inside the sandbox folder.
@@ -3872,7 +3866,7 @@ mod tests {
     fn the_sandbox_folder_is_a_dedicated_agent_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
         let sandbox = b.sandbox_dir();
         assert!(
@@ -3889,7 +3883,7 @@ mod tests {
     fn a_turns_audit_rows_are_visible_the_moment_send_returns() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         let reply = b.send_message("hi".into()).expect("offline turn");
@@ -4013,7 +4007,7 @@ mod tests {
     fn drains_write_envelopes_for_core_events() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("astrid.db").to_string_lossy().into_owned();
-        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let data = dir.path().to_string_lossy().into_owned();
         let b = Bridge::with_core(db, data).expect("bridge with core");
 
         b.send_message("hi".into()).expect("offline turn");
@@ -4097,7 +4091,7 @@ mod tests {
         assert_eq!(absent.status, "absent", "the gap must be reported, not hidden");
     }
 
-    /// Root cause of the 7 Kotlin failures (pre-existing at 8f7b931, NOT a
+    /// Root cause of the 7 Kotlin failures (pre-existing at 8m7b931, NOT a
     /// Build 1 regression): every core rebuild went through attach_core(30 s),
     /// discarding the with_core_timeout value — so the hermetic suite's
     /// 1-second slide narrated "30 s" and every turn stalled 30 s. The
