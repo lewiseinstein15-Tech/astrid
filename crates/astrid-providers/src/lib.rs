@@ -32,7 +32,7 @@ pub(crate) mod test_support {
     pub(crate) struct MockSpec {
         pub status_line: &'static str,
         pub body: &'static str,
-        pub retry_after: Option<u32>,
+        pub retry_after: Option<u64>,
         /// Echo the captured request headers back as the completion content
         /// (used to assert which headers the client actually sent).
         pub echo_headers: bool,
