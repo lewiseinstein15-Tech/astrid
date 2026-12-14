@@ -14,7 +14,7 @@ pub use chat::{ChatMessage, ChatRequest, ChatResponse, Provider, Role, StreamIte
 pub use ladder::{AttemptRecord, LadderResult, LadderStream, ProviderLadder};
 pub use offline::OfflineProvider;
 #[cfg(feature = "local-llm")]
-pub use local::{LocalProvider, LOCAL_RUNG_ID};
+pub use local::{LocalProvider, LOCAL_RUNG_ID, unload_all_engines};
 pub use openai::OpenAICompatProvider;
 pub use protocol::{
     parse_hermes_tool_calls, parse_text_tool_call, hermes_protocol_request, RungProtocol,
@@ -32,7 +32,7 @@ pub(crate) mod test_support {
     pub(crate) struct MockSpec {
         pub status_line: &'static str,
         pub body: &'static str,
-        pub retry_after: Option<u64>,
+        pub retry_after: Option<u32>,
         /// Echo the captured request headers back as the completion content
         /// (used to assert which headers the client actually sent).
         pub echo_headers: bool,
