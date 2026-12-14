@@ -1,8 +1,12 @@
 //! The on-device rung: a tiny GGUF model served in-process, no network.
 //!
-//! The model is loaded on the first turn (a second or two for 270–490 MB) and
-//! then kept resident. Generation is CPU-bound, so it runs on the blocking
-//! pool behind a mutex — one reply at a time, like a real local model.
+//! The model is loaded on the first turn (a second or two for 270 MB–1.1 GB)
+//! and then kept resident while the app needs it. Generation is CPU-bound,
+//! so it runs on the blocking pool behind a mutex — one reply at a time, like
+//! a real local model. When the UI hides or the system says memory is tight,
+//! [`unload_all_engines`] takes the weights back: a cached process holding
+//! a phone model is the first thing lmkd kills (issue #11), and giving the
+//! RAM up on our terms beats dying to the killer.
 
 use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, Usage};
 use crate::protocol::{RungProtocol, HERMES_TOOL_PROTOCOL_PROMPT, TEXT_TOOL_PROTOCOL_PROMPT};
@@ -36,12 +40,37 @@ type Loader = Arc<dyn Fn() -> Result<Box<dyn TextGen>> + Send + Sync>;
 /// One loaded engine per model file, shared process-wide. The settings
 /// screen warms the model through a provider of its own; without this the
 /// ladder's provider would still pay the load inside the first turn.
-fn shared_engine(gguf: &Path) -> Engine {
+fn engines() -> &'static Mutex<std::collections::HashMap<PathBuf, Engine>> {
     static ENGINES: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, Engine>>> =
         std::sync::OnceLock::new();
-    let map = ENGINES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    ENGINES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn shared_engine(gguf: &Path) -> Engine {
+    let mut map = engines().lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(map.entry(gguf.to_path_buf()).or_default())
+}
+
+/// Drop every resident engine in the process, whatever GGUF path it was
+/// loaded under. Unloading only the configured path is not enough once a
+/// model has been switched: the replaced rung's weights stay behind in the
+/// shared map for the life of the process, and a backgrounded app holding
+/// two models' RAM is the first thing the low-memory killer takes (issue
+/// #11's field report: 4 of 5 exits were kills under memory pressure). Each
+/// engine drops under its own lock, so a live turn finishes first and the
+/// next turn reloads. Returns how many engines were actually holding
+/// weights.
+pub fn unload_all_engines() -> usize {
+    let map = engines().lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = 0;
+    for engine in map.values() {
+        let mut guard = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            *guard = None;
+            held += 1;
+        }
+    }
+    held
 }
 
 pub struct LocalProvider {
@@ -145,6 +174,28 @@ impl LocalProvider {
             load: Arc::new(load),
         }
     }
+
+    /// Test seam: like [`LocalProvider::with_loader`], but the engine lives
+    /// in the shared per-path map exactly like a provider built from a real
+    /// GGUF — the switch/unload tests must see what the process sees,
+    /// stranded rungs included.
+    pub fn with_shared_loader(
+        label: &Path,
+        max_tokens: u32,
+        temperature: f32,
+        load: impl Fn() -> Result<Box<dyn TextGen>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            gguf: label.to_path_buf(),
+            max_tokens: max_tokens.clamp(16, 2048) as usize,
+            temperature,
+            budget_chars: PROMPT_CHAR_BUDGET,
+            protocol: RungProtocol::Text,
+            template: None,
+            engine: shared_engine(label),
+            load: Arc::new(load),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -154,7 +205,7 @@ impl Provider for LocalProvider {
     }
 
     /// Chat-only models get the text protocol (one JSON block at the end of
-    /// a reply); agent-tuned ones emit hermes `<tool_call>` blocks natively.
+    /// a reply); agent-tuned ones emit hermes `` blocks natively.
     fn protocol(&self) -> RungProtocol {
         self.protocol
     }
@@ -482,6 +533,204 @@ mod tests {
         assert!(!provider.unload());
         provider.warm().unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 2, "the weights were not dropped");
+    }
+
+    #[test]
+    fn switching_models_strands_the_old_rung_until_unload_all_takes_it_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        fn counting_shared(
+            label: &str,
+            loads: Arc<AtomicUsize>,
+        ) -> LocalProvider {
+            LocalProvider::with_shared_loader(Path::new(label), 64, 0.0, move || {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Stub {
+                    reply: "hi",
+                    seen: Arc::new(Mutex::new(String::new())),
+                }) as Box<dyn TextGen>)
+            })
+        }
+        let a_loads = Arc::new(AtomicUsize::new(0));
+        let b_loads = Arc::new(AtomicUsize::new(0));
+        let a = counting_shared("switch-strand-test-a.gguf", Arc::clone(&a_loads));
+        let b = counting_shared("switch-strand-test-b.gguf", Arc::clone(&b_loads));
+
+        a.warm().unwrap();
+        b.warm().unwrap();
+        // The premise of the fix: after a switch BOTH rungs are resident —
+        // a warm() on the old rung is a no-op because its weights never
+        // left the shared map. That is the stranded memory lmkd takes the
+        // process for (issue #11).
+        a.warm().unwrap();
+        assert_eq!(a_loads.load(Ordering::SeqCst), 1, "the old rung never left RAM");
+        assert_eq!(b_loads.load(Ordering::SeqCst), 1);
+
+        // The fix: one call takes back EVERY rung, not just the configured
+        // path. The map is process-wide and tests run in parallel, so the
+        // exact count is not ours to assert — the PROOF is in the reload
+        // counters below: both rungs re-load from scratch afterwards.
+        assert!(
+            unload_all_engines() >= 2,
+            "both engines of this test were resident"
+        );
+
+        // The next turn on each rung reloads from scratch — the weights
+        // were taken, not just promised taken.
+        a.warm().unwrap();
+        b.warm().unwrap();
+        assert_eq!(a_loads.load(Ordering::SeqCst), 2, "the old rung did not reload");
+        assert_eq!(b_loads.load(Ordering::SeqCst), 2, "the new rung did not reload");
+
+        // Leave the process-wide map as this test found it: empty-handed.
+        unload_all_engines();
+    }
+
+    /// The shape of issue #11's watchdog: a turn in flight while the system
+    /// is already asking for the weights back. The unload must WAIT for the
+    /// engine lock the turn holds, take the weights only after it finishes,
+    /// and never cut a reply short.
+    #[tokio::test]
+    async fn unload_all_waits_for_a_live_turn_then_takes_the_weights_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        #[derive(Default)]
+        struct Gate {
+            started: bool,
+            released: bool,
+        }
+        struct BlockingStub {
+            gate: Arc<(Mutex<Gate>, std::sync::Condvar)>,
+        }
+        impl TextGen for BlockingStub {
+            fn generate(
+                &mut self,
+                _prompt: &str,
+                _max_tokens: usize,
+                _temperature: f32,
+                _seed: u64,
+            ) -> Result<GenOutput> {
+                unreachable!("the unload test always streams")
+            }
+
+            fn generate_stream(
+                &mut self,
+                _prompt: &str,
+                _max_tokens: usize,
+                _temperature: f32,
+                _seed: u64,
+                on_delta: &mut dyn FnMut(&str),
+            ) -> Result<GenOutput> {
+                let (lock, cv) = &*self.gate;
+                let mut gate = lock.lock().unwrap();
+                gate.started = true;
+                cv.notify_all();
+                while !gate.released {
+                    gate = cv.wait(gate).unwrap();
+                }
+                drop(gate);
+                on_delta("done");
+                Ok(GenOutput {
+                    text: "done".into(),
+                    prompt_tokens: 2,
+                    completion_tokens: 1,
+                })
+            }
+        }
+
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&loads);
+        let gate: Arc<(Mutex<Gate>, std::sync::Condvar)> =
+            Arc::new((Mutex::new(Gate::default()), std::sync::Condvar::new()));
+        let turn_gate = Arc::clone(&gate);
+        let provider = LocalProvider::with_shared_loader(
+            Path::new("unload-waits-test.gguf"),
+            64,
+            0.0,
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(BlockingStub { gate: Arc::clone(&turn_gate) })
+                    as Box<dyn TextGen>)
+            },
+        );
+
+        let req = ChatRequest {
+            system: String::new(),
+            messages: vec![ChatMessage::user("slow please")],
+            ..ChatRequest::default()
+        };
+        let mut rx = provider.chat_stream(&req).await.unwrap();
+
+        // Wait for the generation to actually be running (it holds the
+        // engine lock for its whole length).
+        {
+            let (lock, cv) = &*gate;
+            let mut g = lock.lock().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !g.started {
+                let (next, timeout) = cv
+                    .wait_timeout(g, Duration::from_millis(50))
+                    .unwrap();
+                g = next;
+                assert!(!timeout.timed_out(), "generation never started");
+                assert!(std::time::Instant::now() < deadline);
+            }
+        }
+
+        // Fire the unload from another thread, exactly like MainActivity's
+        // onTrimMemory/onStop daemon thread does.
+        let (result_tx, result_rx) = std::sync::mpsc::channel::<usize>();
+        std::thread::spawn(move || {
+            let _ = result_tx.send(unload_all_engines());
+        });
+
+        // The unload must sit behind the engine lock, not preempt the turn.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            result_rx.try_recv().is_err(),
+            "unload returned while a turn was still holding the engine"
+        );
+
+        // Release the turn; it finishes, drops the guard, THEN the unload
+        // takes the weights back.
+        {
+            let (lock, cv) = &*gate;
+            let mut g = lock.lock().unwrap();
+            g.released = true;
+            cv.notify_all();
+        }
+        let mut text = String::new();
+        let mut final_seen = false;
+        while let Some(item) = rx.recv().await {
+            match item {
+                StreamItem::Delta(d) => text.push_str(&d),
+                StreamItem::Final(r) => {
+                    assert_eq!(r.content.as_deref(), Some("done"), "the turn was cut short");
+                    final_seen = true;
+                    break;
+                }
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        assert!(final_seen, "the stream never finished");
+        assert_eq!(text, "done");
+        let taken = result_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("unload never returned");
+        // The map is process-wide and tests run in parallel, so other
+        // engines may be swept into the same call — this rung's engine is
+        // what matters: it was loaded once and is now gone.
+        assert!(taken >= 1, "the live turn's engine was taken after it finished");
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "the turn loaded the engine once");
+        // And the proof it was THIS engine: the next warm reloads it.
+        provider.warm().unwrap();
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            2,
+            "the weights were not actually dropped"
+        );
+        // Leave the process-wide map as this test found it.
+        unload_all_engines();
     }
 
     #[tokio::test]

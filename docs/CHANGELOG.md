@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.4.1 (versionCode 60401) — the weights go back when the phone looks away
+
+The 0.6.4 field report (real phone, build 60400) had no crash and no ANR — but
+4 of the last 5 exits were still lmkd taking memory back. The process outlived
+the user's swipe by five minutes with the on-device model resident, and died
+to the killer as a cached app holding 270 MB–1.1 GB nobody was using.
+
+- **onStop releases the weights.** The trim callback is a courtesy the killer
+  does not always pay a cached process; the lifecycle is guaranteed. A live
+  turn finishes first (each engine drops under its own mutex), the next local
+  turn reloads (~10 s once), and a backgrounded Astrid costs nothing.
+- **Every resident engine, not just the configured path.** Switching models
+  used to strand the replaced rung's weights in the process-wide engine map
+  for the life of the process. `unload_all_engines()` clears the whole map;
+  `install_local_model` / `remove_local_model` call it the moment the config
+  points elsewhere.
+- **The drop is an event.** `local.model.unloaded` + the reason ("ui hidden",
+  "memory complete", …) lands in the Live trace, so the next field report
+  shows the release with a timestamp.
+- **The policy is one testable place.** `LocalModelMemoryPolicy` (foreground:
+  desperate trim levels only; hidden UI: always) is pinned by JVM tests, and
+  `unload_local_model()` with nothing resident is a verified no-op that never
+  throws — it now fires on every backgrounding.
+- Verified: Rust workspace 365/0 (two new provider tests: the stranded-rung
+  regression, the unload-waits-for-a-live-turn guarantee; one new ffi test),
+  Android JVM 195/0 (three policy tests, one bridge smoke test).
+
 ## 0.6.4 (versionCode 60400) — the on-device turn stops killing the process
 
 The report from the phone said `LOW MEMORY`, four times, not a crash. The
@@ -254,7 +281,7 @@ twenty tokens.
 - **Honesty**: `TurnOutcome::AwaitingApproval` removed (approvals surface as `ApprovalRequested`); the hook catalog is 9 wired events (`PreCompact` removed) and the docs now match.
 - **TUI**: `/mcp` and `/plugins` findings are single-line (the rail wrapped `\n` into "livedemo").
 - **Android build**: `AppRoot` imports `androidx.compose.material3` but the module was absent from the dependency list; the debug APK now compiles.
-- **Android backend**: Settings → Backend switches between the native agent and an OpenHands agent server. The core now loads the app's `config.toml` at attach (it used to ignore it); session/LLM keys are resolved from an env var or an app-private `0600` key file, and saving rebuilds the core so the choice applies without a relaunch.
+- **Android backend**: Settings → Backend switches between the native agent and an OpenHands agent server. The core now loads the app's `config.toml` at attach (it used to ignore it); session/LLM keys are resolved from an env var or a `0600` key file, and saving rebuilds the core so the choice applies without a relaunch.
 - Tests: full Rust workspace green.
 
 ## 0.2.2 (versionCode 2020) — Build 2: streaming core + providers
