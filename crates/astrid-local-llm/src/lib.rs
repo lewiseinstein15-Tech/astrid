@@ -80,7 +80,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         name: "Qwen3 1.7B",
         bytes: 1_100_000_000,
         gguf_url: "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf",
-        tokenizer_url: "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B/resolve/main/tokenizer.json",
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen3-1.7B/resolve/main/tokenizer.json",
         note: "agent — Apache 2.0, thinks before it answers, ~1.8 GB RAM",
         kind: ModelKind::Agent,
     },
@@ -260,7 +260,7 @@ impl Weights {
 /// Text up to the first chat-template stop marker.
 fn cut_at_stop(text: &str) -> &str {
     let mut end = text.len();
-    for stop in ["<|im_end|>", "</s>", "<|eot_id|>"] {
+    for stop in ["<|im_end|>", "<|end of text|>", "<|eot_id|>"] {
         if let Some(i) = text.find(stop) {
             end = end.min(i);
         }
@@ -331,7 +331,7 @@ impl LocalEngine {
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
             .map_err(|e| err("load tokenizer", e))?;
         let mut stop_ids = Vec::new();
-        for stop in ["<|im_end|>", "</s>", "<|eot_id|>", "<|end|>"] {
+        for stop in ["<|im_end|>", "<|end of text|>", "<|eot_id|>", "<|end|>"] {
             if let Some(id) = tokenizer.token_to_id(stop) {
                 stop_ids.push(id);
             }
