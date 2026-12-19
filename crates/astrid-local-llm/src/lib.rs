@@ -80,7 +80,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         name: "Qwen3 1.7B",
         bytes: 1_100_000_000,
         gguf_url: "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf",
-        tokenizer_url: "https://huggingface.co/Qwen/Qwen3-1.7B/resolve/main/tokenizer.json",
+        tokenizer_url: "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B/resolve/main/tokenizer.json",
         note: "agent — Apache 2.0, thinks before it answers, ~1.8 GB RAM",
         kind: ModelKind::Agent,
     },
@@ -213,16 +213,22 @@ pub trait TextGen: Send {
     /// Same generation, but hands each decoded fragment to `on_delta` as soon
     /// as it exists — the ladder's first-token timeout and the phone's typing
     /// indicator both need the first fragment early, not the whole reply.
+    ///
+    /// The sink returns whether generation should continue: `false` means
+    /// stop — the receiver is gone, or the process wants the weights back
+    /// (issue #11's v2 unload). The engine polls the sink at every
+    /// prefill-chunk boundary and every decoded token, so a stop takes
+    /// effect at the next boundary, not after a turn nobody is watching.
     fn generate_stream(
         &mut self,
         prompt: &str,
         max_tokens: usize,
         temperature: f32,
         seed: u64,
-        on_delta: &mut dyn FnMut(&str),
+        on_delta: &mut dyn FnMut(&str) -> bool,
     ) -> astrid_core::Result<GenOutput> {
         let out = self.generate(prompt, max_tokens, temperature, seed)?;
-        on_delta(&out.text);
+        let _ = on_delta(&out.text);
         Ok(out)
     }
 }
@@ -254,7 +260,7 @@ impl Weights {
 /// Text up to the first chat-template stop marker.
 fn cut_at_stop(text: &str) -> &str {
     let mut end = text.len();
-    for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
+    for stop in ["<|im_end|>", "</s>", "<|eot_id|>"] {
         if let Some(i) = text.find(stop) {
             end = end.min(i);
         }
@@ -325,7 +331,7 @@ impl LocalEngine {
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
             .map_err(|e| err("load tokenizer", e))?;
         let mut stop_ids = Vec::new();
-        for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end|>"] {
+        for stop in ["<|im_end|>", "</s>", "<|eot_id|>", "<|end|>"] {
             if let Some(id) = tokenizer.token_to_id(stop) {
                 stop_ids.push(id);
             }
@@ -359,7 +365,7 @@ impl TextGen for LocalEngine {
         temperature: f32,
         seed: u64,
     ) -> astrid_core::Result<GenOutput> {
-        self.generate_stream(prompt, max_tokens, temperature, seed, &mut |_| {})
+        self.generate_stream(prompt, max_tokens, temperature, seed, &mut |_| true)
     }
 
     fn generate_stream(
@@ -368,7 +374,7 @@ impl TextGen for LocalEngine {
         max_tokens: usize,
         temperature: f32,
         seed: u64,
-        on_delta: &mut dyn FnMut(&str),
+        on_delta: &mut dyn FnMut(&str) -> bool,
     ) -> astrid_core::Result<GenOutput> {
         let mut ids = self.encode(prompt)?;
         let max_new = max_tokens.clamp(1, 1024);
@@ -391,6 +397,19 @@ impl TextGen for LocalEngine {
             let mut pos = 0usize;
             let mut last: Option<Tensor> = None;
             for chunk in ids.chunks(PREFILL_CHUNK) {
+                // Prefill poll (issue #11 v2): a chunk of prompt is the real
+                // time on a phone, and the sink is the only wire an unload
+                // or an abandoned receiver has into this loop. An empty
+                // delta asks "is anyone still watching?"; false answers no,
+                // and the turn steps out here instead of after the whole
+                // prompt.
+                if !on_delta("") {
+                    return Ok(GenOutput {
+                        text: String::new(),
+                        prompt_tokens,
+                        completion_tokens: 0,
+                    });
+                }
                 let input = Tensor::new(chunk, &Device::Cpu)
                     .and_then(|t| t.unsqueeze(0))
                     .map_err(|e| err("input tensor", e))?;
@@ -440,13 +459,21 @@ impl TextGen for LocalEngine {
                 recent.pop_front();
             }
             out_ids.push(token);
-            if let Some(delta) = decoder
+            // The decode poll: every token is a boundary where the sink
+            // may say stop — a dropped receiver, or the abort flag the
+            // 0.6.4.2 unload raised. A token that split a multi-byte
+            // character yields no stable text; the poll still happens.
+            let keep = match decoder
                 .step(token)
                 .map_err(|e| err("decode step", e))?
                 .map(|d| cut_at_stop(&d).to_string())
                 .filter(|d| !d.is_empty())
             {
-                on_delta(&delta);
+                Some(delta) => on_delta(&delta),
+                None => on_delta(""),
+            };
+            if !keep {
+                break;
             }
             if pos + 1 >= self.n_ctx {
                 break;
@@ -599,7 +626,10 @@ mod tests {
         let prompt = chatml_prompt("", &[(TurnRole::User, "a b".into())]);
         let mut streamed = String::new();
         let out = engine
-            .generate_stream(&prompt, 8, 0.0, 7, &mut |d| streamed.push_str(d))
+            .generate_stream(&prompt, 8, 0.0, 7, &mut |d| {
+                streamed.push_str(d);
+                true
+            })
             .expect("generate");
         // The ChatML wrappers tokenize (as unk) alongside the two words —
         // the exact count does not matter, only that it is > 0 and stable.
@@ -641,7 +671,10 @@ mod tests {
                 24,
                 0.0,
                 7,
-                &mut |delta| streamed.push_str(delta),
+                &mut |delta| {
+                    streamed.push_str(delta);
+                    true
+                },
             )
             .unwrap();
         assert!(out.prompt_tokens > 0);
