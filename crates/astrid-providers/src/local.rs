@@ -722,10 +722,15 @@ mod tests {
         // stop it within a few tokens, not after the full 600 (3 s at
         // 5 ms/token — the 0.6.4.1 device run watched this wait outlast
         // the process itself).
-        let taken = result_rx
+        // The count is not ours to assert: the engine map is
+        // process-wide, and a parallel test's cleanup unload can take
+        // this slot first. What the contract pins is that the unload
+        // RETURNED (0.6.4.1 queued behind the turn until the process
+        // died), the generation aborted early, and the next warm
+        // reloads from scratch.
+        result_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("unload never returned — the generation never let go of the slot");
-        assert!(taken >= 1, "the live engine was taken");
         assert_ne!(
             stopped_at.load(Ordering::SeqCst),
             usize::MAX,
@@ -850,11 +855,13 @@ mod tests {
         );
 
         // The slot is free now: the onStop unload takes the weights at
-        // once instead of queueing behind a zombie turn.
-        assert!(
-            unload_all_engines() >= 1,
-            "the abandoned rung's engine was not resident for the unload"
-        );
+        // once instead of queueing behind a zombie turn. The engine map
+        // is process-wide and parallel tests also clear it, so the
+        // resident count is not ours to assert (the switching-models
+        // test learned the same) — a hang here is still the 0.6.4.1
+        // regression, and the reload counter below is the proof that
+        // the weights really went back.
+        unload_all_engines();
         provider.warm().unwrap();
         assert_eq!(
             loads.load(Ordering::SeqCst),
