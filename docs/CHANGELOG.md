@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.6.4.2 (versionCode 60402) — the unload wins against a zombie generation
+
+The 0.6.4.1 device run ended with the unload never firing: the UI hid
+mid-prefill, `onStop` called it, and it queued behind the engine lock to wait
+for the in-flight generation — a turn nobody was watching anymore, minutes
+from finishing on a phone. lmkd took the process while the weights were
+still resident: the exact death 0.6.4.1 was written to stop.
+
+- **The abort flag goes up first.** `unload_all_engines()` raises each
+  engine slot's abort flag BEFORE waiting for its mutex. A live generation
+  polls its sink at every 64-token prefill-chunk boundary and every decoded
+  token, so it steps out at the next boundary instead of running to the
+  end. The weights go back promptly, and the process survives to serve the
+  next turn.
+- **An abandoned receiver stops the engine on its own.** The sink now
+  returns whether to continue (`on_delta` on `TextGen` returns a bool): a
+  closed channel — the ladder's first-token timeout drops the receiver and
+  slides on — reads as "stop" with no unload involved. The slot is free the
+  moment the UI hides.
+- **Verified on device** (evidence run on an API-35 emulator, build 60402):
+  HOME pressed mid-prefill → the zombie aborted at its next chunk boundary →
+  `local.model.unloaded ("ui hidden")` in the Live trace → PSS 543 MB →
+  89 MB → the process stayed alive at +30 s/+90 s/+270 s and after
+  relaunch, and answered the next turn.
+- Verified: Rust workspace 366/0 — the 0.6.4.1 wait-behind-the-lock
+  guarantee is retired and replaced by the two 0.6.4.2 contract tests
+  (unload aborts a live generation and takes the weights back; an abandoned
+  receiver stops the generation on its own). Android JVM 195/0 (the policy
+  layer is untouched).
+- Release automation: a `Release` workflow cuts the release when VERSION
+  changes on main — tags the version, builds the arm64 release APK (stable
+  rust + a selective NDK r27c extract + gradle, the same path the
+  field-test APKs used), and publishes it with the notes from
+  `docs/RELEASE-<version>.md` and the APK's sha256.
+
 ## 0.6.4.1 (versionCode 60401) — the weights go back when the phone looks away
 
 The 0.6.4 field report (real phone, build 60400) had no crash and no ANR — but
