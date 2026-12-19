@@ -69,6 +69,7 @@ jobs:
             "android-ndk-r27c/$P/bin/llvm-readelf" \
             "android-ndk-r27c/$P/bin/llvm-nm" \
             "android-ndk-r27c/$P/bin/ld*" \
+            "android-ndk-r27c/$P/bin/lld*" \
             "android-ndk-r27c/$P/lib/*" \
             "android-ndk-r27c/$P/sysroot/usr/include/*" \
             "android-ndk-r27c/$P/sysroot/usr/lib/aarch64-linux-android/*" \
