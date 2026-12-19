@@ -260,7 +260,7 @@ impl Weights {
 /// Text up to the first chat-template stop marker.
 fn cut_at_stop(text: &str) -> &str {
     let mut end = text.len();
-    for stop in ["<|im_end|>", "<|end of text|>", "<|eot_id|>"] {
+    for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
         if let Some(i) = text.find(stop) {
             end = end.min(i);
         }
@@ -331,7 +331,7 @@ impl LocalEngine {
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
             .map_err(|e| err("load tokenizer", e))?;
         let mut stop_ids = Vec::new();
-        for stop in ["<|im_end|>", "<|end of text|>", "<|eot_id|>", "<|end|>"] {
+        for stop in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end|>"] {
             if let Some(id) = tokenizer.token_to_id(stop) {
                 stop_ids.push(id);
             }

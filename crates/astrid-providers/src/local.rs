@@ -6,7 +6,9 @@
 //! a real local model. When the UI hides or the system says memory is tight,
 //! [`unload_all_engines`] takes the weights back: a cached process holding
 //! a phone model is the first thing lmkd kills (issue #11), and giving the
-//! RAM up on our terms beats dying to the killer.
+//! RAM up on our terms beats dying to the killer. Since 0.6.4.2 the unload
+//! also refuses to queue behind a generation nobody is watching — the abort
+//! flag goes up first, and the turn steps out at its next token.
 
 use crate::chat::{ChatRequest, ChatResponse, Provider, StreamItem, Usage};
 use crate::protocol::{RungProtocol, HERMES_TOOL_PROTOCOL_PROMPT, TEXT_TOOL_PROTOCOL_PROMPT};
@@ -15,6 +17,7 @@ use astrid_local_llm::{
     chat_template, chatml_prompt, render_chat, GenOutput, LocalEngine, TextGen, TurnRole,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Rung id shown in receipts and the settings list.
@@ -34,8 +37,23 @@ const MAX_PROMPT_CHARS: usize = 24_000;
 /// A turn shorter than this is not worth sending; tools give way to it.
 const MIN_TURN_CHARS: usize = 400;
 
-type Engine = Arc<Mutex<Option<Box<dyn TextGen>>>>;
+type Engine = Arc<EngineSlot>;
 type Loader = Arc<dyn Fn() -> Result<Box<dyn TextGen>> + Send + Sync>;
+
+/// A resident engine plus the flag that reaches into a live generation and
+/// asks it to stop. 0.6.4.1 unloaded by waiting for each engine's mutex, and
+/// the 0.6.4.1 device run watched that wait outlast the process: the UI hid
+/// mid-prefill, a zombie turn nobody was watching held the slot, lmkd
+/// circled, and the weights stayed resident until the killer took the whole
+/// app. The 0.6.4.2 contract: the abort flag goes up first, the generation
+/// polls its sink at every prefill-chunk boundary and every decoded token,
+/// and it steps out at the next one (issue #11).
+#[derive(Default)]
+struct EngineSlot {
+    /// The loaded engine; the weights are resident while this is `Some`.
+    weights: Mutex<Option<Box<dyn TextGen>>>,
+    abort: AtomicBool,
+}
 
 /// One loaded engine per model file, shared process-wide. The settings
 /// screen warms the model through a provider of its own; without this the
@@ -56,19 +74,26 @@ fn shared_engine(gguf: &Path) -> Engine {
 /// model has been switched: the replaced rung's weights stay behind in the
 /// shared map for the life of the process, and a backgrounded app holding
 /// two models' RAM is the first thing the low-memory killer takes (issue
-/// #11's field report: 4 of 5 exits were kills under memory pressure). Each
-/// engine drops under its own lock, so a live turn finishes first and the
-/// next turn reloads. Returns how many engines were actually holding
-/// weights.
+/// #11's field report: 4 of 5 exits were kills under memory pressure).
+///
+/// The abort flag goes up before the wait: 0.6.4.1 queued behind each
+/// engine's lock so a live turn would finish untouched, and the 0.6.4.1
+/// device run proved the contract wrong — a generation nobody was watching
+/// held the slot while the killer circled. A live generation polls its
+/// sink at every prefill-chunk boundary and every decoded token; the abort
+/// makes it step out at the next one, and the weights go back promptly.
+/// Returns how many engines were actually holding weights.
 pub fn unload_all_engines() -> usize {
     let map = engines().lock().unwrap_or_else(|e| e.into_inner());
     let mut held = 0;
-    for engine in map.values() {
-        let mut guard = engine.lock().unwrap_or_else(|e| e.into_inner());
+    for slot in map.values() {
+        slot.abort.store(true, Ordering::SeqCst);
+        let mut guard = slot.weights.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
             *guard = None;
             held += 1;
         }
+        slot.abort.store(false, Ordering::SeqCst);
     }
     held
 }
@@ -129,6 +154,7 @@ impl LocalProvider {
     pub fn warm(&self) -> Result<()> {
         let mut guard = self
             .engine
+            .weights
             .lock()
             .map_err(|_| Error::Provider("on-device model lock poisoned".into()))?;
         if guard.is_none() {
@@ -141,7 +167,7 @@ impl LocalProvider {
     /// load but gives the RAM back — the difference between surviving another
     /// app opening and being killed for memory while idle.
     pub fn unload(&self) -> bool {
-        let mut guard = match self.engine.lock() {
+        let mut guard = match self.engine.weights.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
@@ -170,7 +196,7 @@ impl LocalProvider {
             budget_chars: PROMPT_CHAR_BUDGET,
             protocol: RungProtocol::Text,
             template: None,
-            engine: Arc::new(Mutex::new(None)),
+            engine: Arc::new(EngineSlot::default()),
             load: Arc::new(load),
         }
     }
@@ -248,7 +274,7 @@ impl Provider for LocalProvider {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamItem>(32);
 
         tokio::task::spawn_blocking(move || {
-            let mut guard = match engine.lock() {
+            let mut guard = match engine.weights.lock() {
                 Ok(g) => g,
                 Err(_) => {
                     let _ = tx.blocking_send(StreamItem::Failed(
@@ -268,10 +294,22 @@ impl Provider for LocalProvider {
             }
             let generator = guard.as_mut().expect("engine just loaded");
             let generated = {
-                let mut sink = |delta: &str| {
-                    if !delta.is_empty() {
-                        let _ = tx.blocking_send(StreamItem::Delta(delta.to_string()));
+                // The sink is the only wire into a live generation: every
+                // 64-token prefill chunk and every decoded token passes
+                // through here, so this is where the 0.6.4.2 contract bites
+                // (issue #11). False means stop — either the abort flag an
+                // unload raised, or a receiver that is gone (the ladder's
+                // first-token timeout drops it and slides on) — and the
+                // turn steps out at this boundary instead of holding the
+                // slot hostage to the end of a reply nobody wants.
+                let mut sink = |delta: &str| -> bool {
+                    if engine.abort.load(Ordering::SeqCst) {
+                        return false;
                     }
+                    if delta.is_empty() {
+                        return true;
+                    }
+                    tx.blocking_send(StreamItem::Delta(delta.to_string())).is_ok()
                 };
                 generator.generate_stream(&prompt, max_tokens, temperature, seed, &mut sink)
             };
@@ -313,6 +351,7 @@ impl Provider for LocalProvider {
 
         let out: GenOutput = tokio::task::spawn_blocking(move || -> Result<GenOutput> {
             let mut guard = engine
+                .weights
                 .lock()
                 .map_err(|_| Error::Provider("on-device model lock poisoned".into()))?;
             if guard.is_none() {
@@ -585,24 +624,26 @@ mod tests {
         unload_all_engines();
     }
 
-    /// The shape of issue #11's watchdog: a turn in flight while the system
-    /// is already asking for the weights back. The unload must WAIT for the
-    /// engine lock the turn holds, take the weights only after it finishes,
-    /// and never cut a reply short.
+    /// The 0.6.4.1 device run (evidence/EVIDENCE-0.6.4.1-DEVICE-RUN.md)
+    /// proved the old contract wrong: a generation nobody was watching held
+    /// the engine lock until lmkd killed the cached process with the
+    /// weights still resident. The 0.6.4.2 contract: unload raises the
+    /// cell's abort flag, a generation that polls its sink steps out at
+    /// its next token, and the weights go back — promptly, not whenever
+    /// the turn would have finished by itself.
     #[tokio::test]
-    async fn unload_all_waits_for_a_live_turn_then_takes_the_weights_back() {
+    async fn unload_aborts_a_live_generation_and_takes_the_weights_back() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
-        #[derive(Default)]
-        struct Gate {
-            started: bool,
-            released: bool,
+        /// Emits one delta per tick and stops the moment the sink says
+        /// false — exactly what the real candle engine does per token.
+        struct PollingStub {
+            tokens: usize,
+            tick: Duration,
+            stopped_at: Arc<AtomicUsize>,
         }
-        struct BlockingStub {
-            gate: Arc<(Mutex<Gate>, std::sync::Condvar)>,
-        }
-        impl TextGen for BlockingStub {
+        impl TextGen for PollingStub {
             fn generate(
                 &mut self,
                 _prompt: &str,
@@ -610,7 +651,7 @@ mod tests {
                 _temperature: f32,
                 _seed: u64,
             ) -> Result<GenOutput> {
-                unreachable!("the unload test always streams")
+                unreachable!("the abort test always streams")
             }
 
             fn generate_stream(
@@ -619,38 +660,40 @@ mod tests {
                 _max_tokens: usize,
                 _temperature: f32,
                 _seed: u64,
-                on_delta: &mut dyn FnMut(&str),
+                on_delta: &mut dyn FnMut(&str) -> bool,
             ) -> Result<GenOutput> {
-                let (lock, cv) = &*self.gate;
-                let mut gate = lock.lock().unwrap();
-                gate.started = true;
-                cv.notify_all();
-                while !gate.released {
-                    gate = cv.wait(gate).unwrap();
+                let mut emitted = 0usize;
+                for i in 0..self.tokens {
+                    if !on_delta("x") {
+                        self.stopped_at.store(i, Ordering::SeqCst);
+                        break;
+                    }
+                    emitted += 1;
+                    std::thread::sleep(self.tick);
                 }
-                drop(gate);
-                on_delta("done");
                 Ok(GenOutput {
-                    text: "done".into(),
+                    text: "x".repeat(emitted),
                     prompt_tokens: 2,
-                    completion_tokens: 1,
+                    completion_tokens: emitted as u64,
                 })
             }
         }
 
         let loads = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&loads);
-        let gate: Arc<(Mutex<Gate>, std::sync::Condvar)> =
-            Arc::new((Mutex::new(Gate::default()), std::sync::Condvar::new()));
-        let turn_gate = Arc::clone(&gate);
+        let stopped_at = Arc::new(AtomicUsize::new(usize::MAX));
+        let stopped = Arc::clone(&stopped_at);
         let provider = LocalProvider::with_shared_loader(
-            Path::new("unload-waits-test.gguf"),
+            Path::new("unload-abort-test.gguf"),
             64,
             0.0,
             move || {
                 counter.fetch_add(1, Ordering::SeqCst);
-                Ok(Box::new(BlockingStub { gate: Arc::clone(&turn_gate) })
-                    as Box<dyn TextGen>)
+                Ok(Box::new(PollingStub {
+                    tokens: 600,
+                    tick: Duration::from_millis(5),
+                    stopped_at: Arc::clone(&stopped),
+                }) as Box<dyn TextGen>)
             },
         );
 
@@ -661,73 +704,162 @@ mod tests {
         };
         let mut rx = provider.chat_stream(&req).await.unwrap();
 
-        // Wait for the generation to actually be running (it holds the
-        // engine lock for its whole length).
-        {
-            let (lock, cv) = &*gate;
-            let mut g = lock.lock().unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !g.started {
-                let (next, timeout) = cv
-                    .wait_timeout(g, Duration::from_millis(50))
-                    .unwrap();
-                g = next;
-                assert!(!timeout.timed_out(), "generation never started");
-                assert!(std::time::Instant::now() < deadline);
-            }
-        }
+        // The generation is running and holds the slot lock — a delta proves it.
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("no first delta")
+            .expect("stream ended before any delta");
+        assert!(matches!(first, StreamItem::Delta(_)));
 
         // Fire the unload from another thread, exactly like MainActivity's
-        // onTrimMemory/onStop daemon thread does.
+        // onStop daemon thread does.
         let (result_tx, result_rx) = std::sync::mpsc::channel::<usize>();
         std::thread::spawn(move || {
             let _ = result_tx.send(unload_all_engines());
         });
 
-        // The unload must sit behind the engine lock, not preempt the turn.
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(
-            result_rx.try_recv().is_err(),
-            "unload returned while a turn was still holding the engine"
-        );
-
-        // Release the turn; it finishes, drops the guard, THEN the unload
-        // takes the weights back.
-        {
-            let (lock, cv) = &*gate;
-            let mut g = lock.lock().unwrap();
-            g.released = true;
-            cv.notify_all();
-        }
-        let mut text = String::new();
-        let mut final_seen = false;
-        while let Some(item) = rx.recv().await {
-            match item {
-                StreamItem::Delta(d) => text.push_str(&d),
-                StreamItem::Final(r) => {
-                    assert_eq!(r.content.as_deref(), Some("done"), "the turn was cut short");
-                    final_seen = true;
-                    break;
-                }
-                other => panic!("unexpected item: {other:?}"),
-            }
-        }
-        assert!(final_seen, "the stream never finished");
-        assert_eq!(text, "done");
+        // The generation polls its sink every token; the abort flag must
+        // stop it within a few tokens, not after the full 600 (3 s at
+        // 5 ms/token — the 0.6.4.1 device run watched this wait outlast
+        // the process itself).
         let taken = result_rx
             .recv_timeout(Duration::from_secs(10))
-            .expect("unload never returned");
-        // The map is process-wide and tests run in parallel, so other
-        // engines may be swept into the same call — this rung's engine is
-        // what matters: it was loaded once and is now gone.
-        assert!(taken >= 1, "the live turn's engine was taken after it finished");
-        assert_eq!(loads.load(Ordering::SeqCst), 1, "the turn loaded the engine once");
+            .expect("unload never returned — the generation never let go of the slot");
+        assert!(taken >= 1, "the live engine was taken");
+        assert_ne!(
+            stopped_at.load(Ordering::SeqCst),
+            usize::MAX,
+            "the generation ran to its end — the abort never reached it"
+        );
+        assert!(
+            stopped_at.load(Ordering::SeqCst) < 600,
+            "the generation was aborted, not completed"
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "the engine loaded once");
         // And the proof it was THIS engine: the next warm reloads it.
         provider.warm().unwrap();
         assert_eq!(
             loads.load(Ordering::SeqCst),
             2,
             "the weights were not actually dropped"
+        );
+        // Leave the process-wide map as this test found it.
+        unload_all_engines();
+    }
+
+    /// The other half of the 0.6.4.2 contract: the ladder's first-token
+    /// timeout drops the receiver and slides on to the next rung. The
+    /// abandoned generation must notice the closed channel BY ITSELF and
+    /// step out — nobody calls unload on it — so the slot lock is free the
+    /// moment the UI hides and the weights can go back at once.
+    #[tokio::test]
+    async fn an_abandoned_receiver_stops_the_generation_on_its_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        struct PollingStub {
+            tokens: usize,
+            tick: Duration,
+            stopped_at: Arc<AtomicUsize>,
+        }
+        impl TextGen for PollingStub {
+            fn generate(
+                &mut self,
+                _prompt: &str,
+                _max_tokens: usize,
+                _temperature: f32,
+                _seed: u64,
+            ) -> Result<GenOutput> {
+                unreachable!("the abandonment test always streams")
+            }
+
+            fn generate_stream(
+                &mut self,
+                _prompt: &str,
+                _max_tokens: usize,
+                _temperature: f32,
+                _seed: u64,
+                on_delta: &mut dyn FnMut(&str) -> bool,
+            ) -> Result<GenOutput> {
+                let mut emitted = 0usize;
+                for i in 0..self.tokens {
+                    if !on_delta("y") {
+                        self.stopped_at.store(i, Ordering::SeqCst);
+                        break;
+                    }
+                    emitted += 1;
+                    std::thread::sleep(self.tick);
+                }
+                Ok(GenOutput {
+                    text: "y".repeat(emitted),
+                    prompt_tokens: 2,
+                    completion_tokens: emitted as u64,
+                })
+            }
+        }
+
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&loads);
+        let stopped_at = Arc::new(AtomicUsize::new(usize::MAX));
+        let stopped = Arc::clone(&stopped_at);
+        let provider = LocalProvider::with_shared_loader(
+            Path::new("abandoned-rung-test.gguf"),
+            64,
+            0.0,
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(PollingStub {
+                    tokens: 600,
+                    tick: Duration::from_millis(5),
+                    stopped_at: Arc::clone(&stopped),
+                }) as Box<dyn TextGen>)
+            },
+        );
+
+        let req = ChatRequest {
+            system: String::new(),
+            messages: vec![ChatMessage::user("abandon me")],
+            ..ChatRequest::default()
+        };
+        let mut rx = provider.chat_stream(&req).await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("no first delta")
+            .expect("stream ended before any delta");
+        assert!(matches!(first, StreamItem::Delta(_)));
+
+        // The ladder's first-token timeout, in one line: the receiver is
+        // dropped and the turn moves on without this rung.
+        drop(rx);
+
+        // Nobody unloads — the closed channel alone must stop the engine.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while stopped_at.load(Ordering::SeqCst) == usize::MAX
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(
+            stopped_at.load(Ordering::SeqCst),
+            usize::MAX,
+            "the abandoned generation never noticed the closed channel"
+        );
+        assert!(
+            stopped_at.load(Ordering::SeqCst) < 600,
+            "the abandoned generation ran to its end"
+        );
+
+        // The slot is free now: the onStop unload takes the weights at
+        // once instead of queueing behind a zombie turn.
+        assert!(
+            unload_all_engines() >= 1,
+            "the abandoned rung's engine was not resident for the unload"
+        );
+        provider.warm().unwrap();
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            2,
+            "the weights were not actually dropped by the unload"
         );
         // Leave the process-wide map as this test found it.
         unload_all_engines();
@@ -785,7 +917,7 @@ mod tests {
             _max_tokens: usize,
             _temperature: f32,
             _seed: u64,
-            on_delta: &mut dyn FnMut(&str),
+            on_delta: &mut dyn FnMut(&str) -> bool,
         ) -> Result<GenOutput> {
             on_delta("Hel");
             on_delta("lo");

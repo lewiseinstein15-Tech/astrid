@@ -112,6 +112,7 @@ fn main() -> anyhow::Result<()> {
             if first.is_none() {
                 first = Some(start.elapsed().as_secs_f32());
             }
+            true
         })?;
         let secs = start.elapsed().as_secs_f32();
         let toks = out.completion_tokens.max(1) as f32;
